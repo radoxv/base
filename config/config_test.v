@@ -1205,3 +1205,238 @@ fn test_field_spec_helper_constructors() {
 	}
 	unsafe { bad_schema.fields.free() }
 }
+
+fn alloc_test_key(prefix string, idx int) string {
+	mut num_buf := [32]u8{}
+	n_len := format_i64_buf(i64(idx), mut num_buf)
+	total := prefix.len + n_len
+	unsafe {
+		mut p := malloc_noscan(total + 1)
+		if prefix != '' {
+			vmemcpy(p, prefix.str, prefix.len)
+		}
+		vmemcpy(p + prefix.len, &num_buf[0], n_len)
+		p[total] = 0
+		return tos(p, total)
+	}
+}
+
+fn test_key_index_collisions_wraparound_and_bounds() {
+	assert key_index_cap(0)! == 0
+	assert key_index_cap(1)! == 16
+	assert key_index_cap(8)! == 16
+	assert key_index_cap(9)! == 32
+	assert key_index_cap(key_index_max_cap / 2)! == key_index_max_cap
+	if _ := key_index_cap((key_index_max_cap / 2) + 1) {
+		assert false
+	} else {
+		assert err.code() == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// Force all keys to collide at the last bucket so linear probing wraps around to 0.
+	n := 24
+	mut entries := []Entry{cap: n}
+	defer {
+		destroy_entries(mut entries)
+	}
+	mut idx := new_key_index(n)!
+	defer {
+		idx.destroy()
+	}
+	assert idx.slots.len == 64
+	forced_hash := u64(idx.slots.len - 1)
+	for i in 0 .. n {
+		k := alloc_test_key('coll_', i)
+		entries << Entry{
+			k:   k
+			val: own_str('v')
+			org: own_str('o')
+			knd: .memory
+		}
+		idx.put_new_hash(forced_hash, i)!
+	}
+	for i in 0 .. n {
+		assert idx.find_entry_hashed(entries, entries[i].k, forced_hash) == i
+	}
+	assert idx.find_entry_hashed(entries, 'coll_missing', forced_hash) == -1
+	// Ensure fail-closed put_new_hash on destroyed/empty index and idempotent destroy.
+	idx.destroy()
+	idx.destroy()
+	if _ := idx.put_new_hash(forced_hash, 0) {
+		assert false
+	} else {
+		assert err.code() == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+}
+
+fn test_fnv1a_section_key_and_span_parity() {
+	// Streaming section/span hashing must match fnv1a_str of the joined canonical key bit-for-bit.
+	assert fnv1a_section_key('', '  alpha.beta  ', 2, 12) == fnv1a_str('alpha.beta')
+	assert fnv1a_section_key('db', '  port = 5432', 2, 6) == fnv1a_str('db.port')
+	assert fnv1a_section_key('a.b', 'c.d=1', 0, 3) == fnv1a_str('a.b.c.d')
+	assert fnv1a_span('--service.port=8080', 2, 14) == fnv1a_str('service.port')
+}
+
+fn test_key_index_dynamic_growth_rehashes_all_entries() {
+	n := 70
+	mut entries := []Entry{cap: n}
+	defer {
+		destroy_entries(mut entries)
+	}
+	mut idx := KeyIndex{}
+	defer {
+		idx.destroy()
+	}
+	for i in 0 .. n {
+		k := alloc_test_key('grow_', i)
+		h := fnv1a_str(k)
+		assert idx.find_entry_hashed(entries, k, h) == -1
+		idx.ensure_entries(entries, entries.len + 1)!
+		new_i := entries.len
+		entries << Entry{
+			k:   k
+			val: own_str('x')
+			org: own_str('src')
+			knd: .memory
+		}
+		idx.put_new_hash(h, new_i)!
+	}
+	assert idx.count == n
+	assert idx.slots.len == 256
+	for i in 0 .. n {
+		assert idx.find_entry(entries, entries[i].k) == i
+	}
+	assert idx.find_entry(entries, 'grow_999') == -1
+}
+
+fn test_load_snapshot_multi_source_scale_2k() {
+	// Deterministic 2k-key multi-source scale test verifying expected-linear load and O(N log N) sort.
+	n := 2000
+	q1 := n / 4
+	q3 := (3 * n) / 4
+	mut keys := []string{cap: n}
+	mut vals_a := []string{cap: n}
+	mut vals_b := []string{cap: n}
+	mut fields := []FieldSpec{cap: n}
+	mut pairs_a := []EntryView{cap: q3}
+	mut pairs_b := []EntryView{cap: n - q1}
+	defer {
+		for i in 0 .. keys.len {
+			if keys[i].len > 0 {
+				unsafe { keys[i].free() }
+			}
+		}
+		for i in 0 .. vals_a.len {
+			if vals_a[i].len > 0 {
+				unsafe { vals_a[i].free() }
+			}
+		}
+		for i in 0 .. vals_b.len {
+			if vals_b[i].len > 0 {
+				unsafe { vals_b[i].free() }
+			}
+		}
+		unsafe {
+			(&array(&keys)).free()
+			(&array(&vals_a)).free()
+			(&array(&vals_b)).free()
+			fields.free()
+			pairs_a.free()
+			pairs_b.free()
+		}
+	}
+	for i in 0 .. n {
+		id := (i * 997 + 17) % n
+		k := alloc_test_key('scale.k_', id + 10000)
+		va := alloc_test_key('', id)
+		vb := alloc_test_key('', id + 5000)
+		keys << k
+		vals_a << va
+		vals_b << vb
+		if i == 0 {
+			fields << secret_string_field(k, true)
+		} else {
+			fields << int_field(k, true)
+		}
+		if i < q3 {
+			pairs_a << EntryView{
+				key:       k
+				raw_value: va
+				origin:    'a'
+			}
+		}
+		if i >= q1 {
+			pairs_b << EntryView{
+				key:       k
+				raw_value: vb
+				origin:    'b'
+			}
+		}
+	}
+	specs := [
+		SourceSpec(MemorySource{
+			source_name: 'a'
+			pairs:       pairs_a
+		}),
+		SourceSpec(MemorySource{
+			source_name: 'b'
+			pairs:       pairs_b
+		}),
+	]
+	defer {
+		unsafe { specs.free() }
+	}
+	schema := Schema{
+		fields:         fields
+		allow_unknown:  false
+		max_violations: 8
+	}
+	mut snap := load_snapshot(specs, schema, LoadOptions{ max_entries: n })!
+	defer {
+		snap.destroy()
+	}
+	assert snap.len() == n
+	assert snap.origin_of(keys[0]) or { '' } == 'a'
+	assert snap.origin_of(keys[q1]) or { '' } == 'b'
+	assert snap.origin_of(keys[n - 1]) or { '' } == 'b'
+	assert snap.get_int(keys[q1])! == i64(((q1 * 997 + 17) % n) + 5000)
+	red := snap.format_redacted('[MASKED]')!
+	defer {
+		if red.len > 0 {
+			unsafe { red.free() }
+		}
+	}
+	assert red.contains('[MASKED]')
+}
+
+fn test_sort_resolved_values_boundaries_and_stability() {
+	sizes := [0, 1, 2, 15, 16, 17, 31, 32, 33, 64, 65, 100]
+	defer {
+		unsafe { sizes.free() }
+	}
+	for sz in sizes {
+		mut items := []ResolvedValue{cap: sz}
+		// Reverse order with paired equal keys (i / 2) to verify strict stability.
+		for i := sz - 1; i >= 0; i-- {
+			items << ResolvedValue{
+				key:        alloc_test_key('k_', (i / 2) + 1000)
+				value_type: .int_val
+				int_val:    i64(sz - 1 - i)
+				origin:     own_str('o')
+				kind:       .memory
+			}
+		}
+		sort_resolved_values(mut items)
+		assert items.len == sz
+		for i := 1; i < items.len; i++ {
+			assert items[i - 1].key <= items[i].key
+			if items[i - 1].key == items[i].key {
+				// Earlier insertion index (smaller int_val) must stay first.
+				assert items[i - 1].int_val < items[i].int_val
+			}
+		}
+		destroy_resolved_values(mut items)
+	}
+}

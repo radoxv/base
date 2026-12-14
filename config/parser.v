@@ -90,8 +90,15 @@ pub fn (s FileSource) read_all() !RawEntries {
 		}
 	}
 	content := unsafe { tos(buf.data, total) }
-	mut items := []Entry{cap: s.max_entries}
-	res := parse_file_content(content, s.path, s.max_entries, mut items)
+	// Each valid entry requires at least 3 bytes plus newline separators (`k=v\n`),
+	// so (total + 1) / 4 is an exact upper bound on parsed entries (0 for empty files).
+	max_possible := (total + 1) / 4
+	init_cap := if s.max_entries < max_possible { s.max_entries } else { max_possible }
+	// Cap initial hash-index hint so comment-heavy files with large limits never fail
+	// upfront; parse_file_lines grows key_idx on actual entry insertion via ensure_entries.
+	init_key_hint := if init_cap < 65536 { init_cap } else { 65536 }
+	mut items := []Entry{cap: init_cap}
+	res := parse_file_content(content, s.path, s.max_entries, init_key_hint, mut items)
 	unsafe { buf.free() }
 	res or {
 		destroy_entries(mut items)
@@ -102,9 +109,13 @@ pub fn (s FileSource) read_all() !RawEntries {
 	}
 }
 
-fn parse_file_content(content string, path string, max_entries int, mut items []Entry) ! {
+fn parse_file_content(content string, path string, max_entries int, init_cap int, mut items []Entry) ! {
+	mut key_idx := new_key_index(init_cap)!
+	defer {
+		key_idx.destroy()
+	}
 	mut section := ''
-	parse_file_lines(content, path, max_entries, mut items, &section) or {
+	parse_file_lines(content, path, max_entries, mut items, mut key_idx, &section) or {
 		if section != '' {
 			unsafe { section.free() }
 		}
@@ -115,7 +126,7 @@ fn parse_file_content(content string, path string, max_entries int, mut items []
 	}
 }
 
-fn parse_file_lines(content string, path string, max_entries int, mut items []Entry, section_ptr &string) ! {
+fn parse_file_lines(content string, path string, max_entries int, mut items []Entry, mut key_idx KeyIndex, section_ptr &string) ! {
 	mut sec_ref := unsafe { section_ptr }
 	mut pos := 0
 	for pos < content.len {
@@ -183,10 +194,10 @@ fn parse_file_lines(content string, path string, max_entries int, mut items []En
 		if items.len >= max_entries {
 			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'config entry count exceeds max_entries')
 		}
-		for j in 0 .. items.len {
-			if slice_eq_section_key(content, *sec_ref, k_start, k_end, items[j].k) {
-				return errors.new_literal(err_ambiguous_key, .conflict, 'duplicate key in config file')
-			}
+		h := fnv1a_section_key(*sec_ref, content, k_start, k_end)
+		if key_idx.find_entry_section_span_hashed(items, *sec_ref, content, k_start, k_end,
+			h) >= 0 {
+			return errors.new_literal(err_ambiguous_key, .conflict, 'duplicate key in config file')
 		}
 		mut val_owned := ''
 		if content[p] == `"` {
@@ -207,13 +218,21 @@ fn parse_file_lines(content string, path string, max_entries int, mut items []En
 			}
 			val_owned = alloc_sub_string(content, p, v_end)
 		}
+		key_idx.ensure_entries(items, items.len + 1) or {
+			if val_owned.len > 0 {
+				unsafe { val_owned.free() }
+			}
+			return err
+		}
 		key_owned := alloc_joined_key(*sec_ref, content, k_start, k_end)
+		new_idx := items.len
 		items << Entry{
 			k:   key_owned
 			val: val_owned
 			org: own_str(path)
 			knd: .file
 		}
+		key_idx.put_new_hash(h, new_idx)!
 		pos = next_pos
 	}
 }
