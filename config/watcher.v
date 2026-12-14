@@ -223,22 +223,34 @@ fn load_snapshot_from_owned(sources []OwnedSourceSpec, schema Schema, opts LoadO
 	if sources.len == 0 {
 		return errors.new_literal(err_missing_source, .not_found, 'at least one source is required')
 	}
-	schema.validate()!
+	mut schema_idx := validate_schema_and_index(schema)!
+	defer {
+		schema_idx.destroy()
+	}
 	opts.validate()!
+	initial_merge_cap := if opts.max_entries < schema.fields.len {
+		opts.max_entries
+	} else {
+		schema.fields.len
+	}
+	mut merge_idx := new_key_index(initial_merge_cap)!
+	defer {
+		merge_idx.destroy()
+	}
 	mut merged := []Entry{cap: opts.max_entries}
 	for i in 0 .. sources.len {
 		mut raw := read_source_spec(sources[i].spec) or {
 			destroy_entries(mut merged)
 			return err
 		}
-		merge_raw_into(mut merged, raw, opts.max_entries) or {
+		merge_raw_into(mut merged, mut merge_idx, raw, opts.max_entries) or {
 			raw.destroy()
 			destroy_entries(mut merged)
 			return err
 		}
 		raw.destroy()
 	}
-	snap := build_snapshot_from_merged(merged, schema) or {
+	snap := build_snapshot_from_merged(merged, merge_idx, schema, schema_idx) or {
 		destroy_entries(mut merged)
 		return err
 	}

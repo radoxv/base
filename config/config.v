@@ -243,8 +243,20 @@ pub:
 // validate verifies that s has unique non-empty field keys, non-unset value_type on every field,
 // valid integer bounds (min_int <= max_int when both set), and max_violations > 0.
 pub fn (s Schema) validate() ! {
+	mut idx := validate_schema_and_index(s)!
+	idx.destroy()
+}
+
+fn validate_schema_and_index(s Schema) !KeyIndex {
 	if s.max_violations <= 0 {
 		return errors.new_literal(err_invalid_schema, .invalid_input, 'max_violations must be positive')
+	}
+	mut idx := new_key_index(s.fields.len)!
+	mut ok := false
+	defer {
+		if !ok {
+			idx.destroy()
+		}
 	}
 	for i in 0 .. s.fields.len {
 		f := s.fields[i]
@@ -257,12 +269,14 @@ pub fn (s Schema) validate() ! {
 		if f.has_min && f.has_max && f.min_val > f.max_val {
 			return errors.new_literal(err_invalid_schema, .invalid_input, 'min_val cannot exceed max_val')
 		}
-		for j in 0 .. i {
-			if s.fields[j].key == f.key {
-				return errors.new_literal(err_invalid_schema, .invalid_input, 'duplicate schema field key')
-			}
+		h := fnv1a_str(f.key)
+		if idx.find_field_hashed(s.fields, f.key, h) >= 0 {
+			return errors.new_literal(err_invalid_schema, .invalid_input, 'duplicate schema field key')
 		}
+		idx.put_new_hash(h, i)!
 	}
+	ok = true
+	return idx
 }
 
 // LoadOptions specifies explicit positive resource bounds for loading and merging sources.
@@ -313,13 +327,4 @@ fn destroy_entries(mut items []Entry) {
 		unsafe { items.free() }
 	}
 	items = []Entry{}
-}
-
-fn find_field_index(fields []FieldSpec, key string) int {
-	for i in 0 .. fields.len {
-		if fields[i].key == key {
-			return i
-		}
-	}
-	return -1
 }

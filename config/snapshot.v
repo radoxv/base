@@ -28,22 +28,34 @@ pub fn load_snapshot(sources []SourceSpec, schema Schema, opts LoadOptions) !Sna
 	if sources.len == 0 {
 		return errors.new_literal(err_missing_source, .not_found, 'at least one source is required')
 	}
-	schema.validate()!
+	mut schema_idx := validate_schema_and_index(schema)!
+	defer {
+		schema_idx.destroy()
+	}
 	opts.validate()!
+	initial_merge_cap := if opts.max_entries < schema.fields.len {
+		opts.max_entries
+	} else {
+		schema.fields.len
+	}
+	mut merge_idx := new_key_index(initial_merge_cap)!
+	defer {
+		merge_idx.destroy()
+	}
 	mut merged := []Entry{cap: opts.max_entries}
 	for i in 0 .. sources.len {
 		mut raw := read_source_spec(sources[i]) or {
 			destroy_entries(mut merged)
 			return err
 		}
-		merge_raw_into(mut merged, raw, opts.max_entries) or {
+		merge_raw_into(mut merged, mut merge_idx, raw, opts.max_entries) or {
 			raw.destroy()
 			destroy_entries(mut merged)
 			return err
 		}
 		raw.destroy()
 	}
-	snap := build_snapshot_from_merged(merged, schema) or {
+	snap := build_snapshot_from_merged(merged, merge_idx, schema, schema_idx) or {
 		destroy_entries(mut merged)
 		return err
 	}
@@ -57,22 +69,34 @@ pub fn load_from_sources(sources []Source, schema Schema, opts LoadOptions) !Sna
 	if sources.len == 0 {
 		return errors.new_literal(err_missing_source, .not_found, 'at least one source is required')
 	}
-	schema.validate()!
+	mut schema_idx := validate_schema_and_index(schema)!
+	defer {
+		schema_idx.destroy()
+	}
 	opts.validate()!
+	initial_merge_cap := if opts.max_entries < schema.fields.len {
+		opts.max_entries
+	} else {
+		schema.fields.len
+	}
+	mut merge_idx := new_key_index(initial_merge_cap)!
+	defer {
+		merge_idx.destroy()
+	}
 	mut merged := []Entry{cap: opts.max_entries}
 	for i in 0 .. sources.len {
 		mut raw := sources[i].read_all() or {
 			destroy_entries(mut merged)
 			return err
 		}
-		merge_raw_into(mut merged, raw, opts.max_entries) or {
+		merge_raw_into(mut merged, mut merge_idx, raw, opts.max_entries) or {
 			raw.destroy()
 			destroy_entries(mut merged)
 			return err
 		}
 		raw.destroy()
 	}
-	snap := build_snapshot_from_merged(merged, schema) or {
+	snap := build_snapshot_from_merged(merged, merge_idx, schema, schema_idx) or {
 		destroy_entries(mut merged)
 		return err
 	}
@@ -83,9 +107,12 @@ pub fn load_from_sources(sources []Source, schema Schema, opts LoadOptions) !Sna
 // validate_entries validates merged EntryViews against schema without echoing sensitive values,
 // returning an owned validate.Report.
 pub fn validate_entries(entries []EntryView, schema Schema) !validate.Report {
-	schema.validate()!
+	mut schema_idx := validate_schema_and_index(schema)!
+	defer {
+		schema_idx.destroy()
+	}
 	mut rep := validate.new_report(schema.max_violations)!
-	validate_entries_into(entries, schema, mut rep) or {
+	validate_entries_into(entries, schema, schema_idx, mut rep) or {
 		if err.code() == validate.err_report_full {
 			unsafe { err.free() }
 			return rep
@@ -96,16 +123,23 @@ pub fn validate_entries(entries []EntryView, schema Schema) !validate.Report {
 	return rep
 }
 
-fn validate_entries_into(entries []EntryView, schema Schema, mut rep validate.Report) ! {
+fn validate_entries_into(entries []EntryView, schema Schema, schema_idx KeyIndex, mut rep validate.Report) ! {
+	mut seen := []bool{len: schema.fields.len}
+	defer {
+		if seen.cap > 0 {
+			unsafe { seen.free() }
+		}
+	}
 	for i in 0 .. entries.len {
 		e := entries[i]
-		f_idx := find_field_index(schema.fields, e.key)
+		f_idx := schema_idx.find_field(schema.fields, e.key)
 		if f_idx < 0 {
 			if !schema.allow_unknown {
 				rep.add(e.key, err_unknown_key, 'unknown configuration key')!
 			}
 			continue
 		}
+		seen[f_idx] = true
 		f := schema.fields[f_idx]
 		match f.value_type {
 			.str_val {
@@ -135,19 +169,10 @@ fn validate_entries_into(entries []EntryView, schema Schema, mut rep validate.Re
 	}
 	for i in 0 .. schema.fields.len {
 		f := schema.fields[i]
-		if !f.required {
+		if !f.required || seen[i] {
 			continue
 		}
-		mut found := false
-		for j in 0 .. entries.len {
-			if entries[j].key == f.key {
-				found = true
-				break
-			}
-		}
-		if !found {
-			rep.add(f.key, err_missing_key, 'missing required configuration key')!
-		}
+		rep.add(f.key, err_missing_key, 'missing required configuration key')!
 	}
 }
 
@@ -498,16 +523,22 @@ fn destroy_resolved_values(mut items []ResolvedValue) {
 	items = []ResolvedValue{}
 }
 
-fn merge_raw_into(mut merged []Entry, raw RawEntries, max_entries int) ! {
+fn merge_raw_into(mut merged []Entry, mut merge_idx KeyIndex, raw RawEntries, max_entries int) ! {
+	if raw.items.len == 0 {
+		return
+	}
+	max_hint := key_index_max_cap / 2
+	raw_needed := if max_entries - merged.len < raw.items.len {
+		max_entries
+	} else {
+		merged.len + raw.items.len
+	}
+	hint := if raw_needed < max_hint { raw_needed } else { max_hint }
+	merge_idx.ensure_entries(merged, hint)!
 	for j in 0 .. raw.items.len {
 		ev := raw.items[j].view()
-		mut found_idx := -1
-		for idx in 0 .. merged.len {
-			if merged[idx].k == ev.key {
-				found_idx = idx
-				break
-			}
-		}
+		h := fnv1a_str(ev.key)
+		found_idx := merge_idx.find_entry_hashed(merged, ev.key, h)
 		if found_idx >= 0 {
 			mut old := merged[found_idx]
 			old.destroy()
@@ -516,7 +547,10 @@ fn merge_raw_into(mut merged []Entry, raw RawEntries, max_entries int) ! {
 			if merged.len >= max_entries {
 				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'merged entry count exceeds max_entries')
 			}
+			merge_idx.ensure_entries(merged, merged.len + 1)!
+			new_idx := merged.len
 			merged << raw.items[j].clone()
+			merge_idx.put_new_hash(h, new_idx)!
 		}
 	}
 }
@@ -539,44 +573,30 @@ fn find_resolved_index(values []ResolvedValue, key string) int {
 	return -1
 }
 
-fn build_snapshot_from_merged(merged []Entry, schema Schema) !Snapshot {
+fn build_snapshot_from_merged(merged []Entry, merge_idx KeyIndex, schema Schema, schema_idx KeyIndex) !Snapshot {
 	if !schema.allow_unknown {
 		for i in 0 .. merged.len {
-			if find_field_index(schema.fields, merged[i].k) < 0 {
+			if schema_idx.find_field(schema.fields, merged[i].k) < 0 {
 				return errors.new_literal(err_unknown_key, .invalid_input, 'unknown configuration key')
 			}
 		}
 	}
 	mut resolved := []ResolvedValue{cap: merged.len}
-	populate_resolved_from_merged(merged, schema, mut resolved) or {
+	populate_resolved_from_merged(merged, merge_idx, schema, schema_idx, mut resolved) or {
 		destroy_resolved_values(mut resolved)
 		return err
 	}
-	for i := 1; i < resolved.len; i++ {
-		item := resolved[i]
-		mut j := i - 1
-		for j >= 0 && resolved[j].key > item.key {
-			resolved[j + 1] = resolved[j]
-			j--
-		}
-		resolved[j + 1] = item
-	}
+	sort_resolved_values(mut resolved)
 	return Snapshot{
 		ver:    1
 		values: resolved
 	}
 }
 
-fn populate_resolved_from_merged(merged []Entry, schema Schema, mut resolved []ResolvedValue) ! {
+fn populate_resolved_from_merged(merged []Entry, merge_idx KeyIndex, schema Schema, schema_idx KeyIndex, mut resolved []ResolvedValue) ! {
 	for i in 0 .. schema.fields.len {
 		f := schema.fields[i]
-		mut e_idx := -1
-		for j in 0 .. merged.len {
-			if merged[j].k == f.key {
-				e_idx = j
-				break
-			}
-		}
+		e_idx := merge_idx.find_entry(merged, f.key)
 		if e_idx < 0 {
 			if f.required {
 				return errors.new_literal(err_missing_key, .not_found, 'missing required configuration key')
@@ -631,7 +651,7 @@ fn populate_resolved_from_merged(merged []Entry, schema Schema, mut resolved []R
 	if schema.allow_unknown {
 		for i in 0 .. merged.len {
 			e := merged[i]
-			if find_field_index(schema.fields, e.k) < 0 {
+			if schema_idx.find_field(schema.fields, e.k) < 0 {
 				resolved << ResolvedValue{
 					key:        e.k.clone()
 					value_type: .str_val
