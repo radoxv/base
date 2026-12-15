@@ -3,7 +3,7 @@
 - **Import:** `import base.config`
 - **Directory:** `config/` (`module config`)
 - **Runtime imports:** `base.errors`, `base.validate`, `base.context`, `os`, `sync`, `time` (vlib).
-- **Canonical owner of:** `SourceKind`, `Entry`, `EntryView`, `RawEntries`, `Source`, `SourceSpec`, `MemorySource`, `EnvMapping`, `EnvPair`, `EnvSource`, `FileSource`, `ArgsSource`, `ValueType`, `FieldSpec`, `Schema`, `LoadOptions`, `Snapshot`, `Watcher`.
+- **Canonical owner of:** `SourceKind`, `Entry`, `EntryView`, `RawEntries`, `Source`, `SourceSpec`, `MemorySource`, `EnvMapping`, `EnvPair`, `EnvSource`, `FileSource`, `ArgsSource`, `ValueType`, `FieldSpec`, `Schema`, `LoadOptions`, `Snapshot`, `DiffKind`, `DiffOptions`, `DiffEntryView`, `SnapshotDiff`, `diff_snapshots`, `Watcher`.
 
 Provides typed, validated configuration with explicit source precedence, origin tracking, fail-closed schema validation (zero hidden defaults), policy-driven secret redaction, immutable `Snapshot`, and atomic `Watcher` reload preserving the last valid configuration on error.
 
@@ -22,9 +22,9 @@ Context termination during `Watcher.reload`/`wait_change` propagates `context.er
 | `err_validation_failed` | `7007` | Schema/bound validation failed (details via `validate_entries`) |
 | `err_closed` | `7008` | Operation attempted on a closed or uninitialized `Watcher` |
 | `err_invalid_schema` | `7009` | Invalid `Schema` (duplicate/empty key, `.unset` `ValueType`, `min > max`, non-positive `max_violations`) or `LoadOptions` |
-| `err_limit_exceeded` | `7011` | File size `> max_bytes` or entry count `> max_entries` |
+| `err_limit_exceeded` | `7011` | File size `> max_bytes`, entry count `> max_entries`, or diff count `> max_changes` |
 | `err_io_failed` | `7012` | File read I/O failure |
-| `err_invalid_input` | `7013` | Empty redaction replacement or non-positive `poll_interval` |
+| `err_invalid_input` | `7013` | Empty redaction replacement, non-positive `poll_interval` or `max_changes`, or uninitialized/`.unset` `Snapshot` in `diff_snapshots` |
 
 ## Public Types & Operations
 
@@ -47,6 +47,14 @@ Context termination during `Watcher.reload`/`wait_change` propagates `context.er
 - Ordinary optional lookups: `find_string(key) ?string`, `find_int(key) ?i64`, `find_bool(key) ?bool`.
 - Strict typed lookups (distinguishing missing vs type mismatch): `get_string(key) !string`, `get_int(key) !i64`, `get_bool(key) !bool`.
 - Metadata & formatting: `has(key)`, `origin_of(key) ?string`, `source_kind_of(key) ?SourceKind`, `version() u64`, `len() int`, `equals_values(other) bool`, `clone() Snapshot`, `format_redacted(replacement string) !string` (explicit non-empty replacement required!), `destroy()`.
+
+### Linear `SnapshotDiff` (`diff_snapshots`)
+- `DiffKind { unset, added, removed, changed }` — zero value is `.unset`.
+- `DiffOptions { redaction_replacement string, max_changes int }` — `validate() !` fails closed on empty `redaction_replacement` or `max_changes <= 0`.
+- `diff_snapshots(a &Snapshot, b &Snapshot, opts DiffOptions) !SnapshotDiff` — single-pass `O(|a| + |b|)` sorted merge producing deterministic ascending key order. Fails closed with `err_invalid_input` on `nil`/uninitialized (`version() == 0`) snapshots, `.unset` value types, or invalid `DiffOptions`, and with `err_limit_exceeded` when differences exceed `opts.max_changes` (error-atomic, 0 leaks).
+- **Mandatory redaction:** keys marked `sensitive` in either `a` or `b` (including undeclared `allow_unknown` keys) never store raw secret values inside `SnapshotDiff`; present sides carry `opts.redaction_replacement` and `sensitive == true`.
+- **Parity:** `diff.is_empty() == a.equals_values(*b)` for all valid loaded snapshots; `Watcher.reload` remains on `equals_values` with zero regression.
+- `SnapshotDiff` owns a contiguous NUL-terminated string arena (0 heap allocations when empty; exact-sized on `clone()`) and exposes `len()`, `is_empty()`, `added_count()`, `removed_count()`, `changed_count()`, `at(index) ?DiffEntryView`, `find(key) ?DiffEntryView` (`O(log |diff|)`), `clone() SnapshotDiff`, `format_redacted() !string`, and idempotent `destroy()`.
 
 ### `Watcher` (Atomic Reload, Single Heap State)
 - `open_watcher(sources []SourceSpec, schema Schema, opts LoadOptions) !Watcher` — performs initial strict I/O load and deep-copies `sources` and `schema` into a single `&WatcherState` (no copy-fork, no dangling borrows).

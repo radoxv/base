@@ -1583,3 +1583,431 @@ fn assert_validate_entries_matches_oracle(entries []EntryView, schema Schema) ! 
 		assert av.message == ev.message
 	}
 }
+
+struct OracleDiffItem {
+	key       string
+	kind      DiffKind
+	old_type  ValueType
+	new_type  ValueType
+	old_value string
+	new_value string
+	sensitive bool
+}
+
+fn oracle_format_resolved_val(rv ResolvedValue) string {
+	match rv.value_type {
+		.str_val {
+			return own_str(rv.str_val)
+		}
+		.int_val {
+			mut nb := [32]u8{}
+			n := format_i64_buf(rv.int_val, mut nb)
+			unsafe {
+				mut p := malloc_noscan(n + 1)
+				vmemcpy(p, &nb[0], n)
+				p[n] = 0
+				return tos(p, n)
+			}
+		}
+		.bool_val {
+			return own_str(if rv.bool_val { 'true' } else { 'false' })
+		}
+		.unset {
+			return ''
+		}
+	}
+}
+
+fn free_oracle_diff_items(mut items []OracleDiffItem) {
+	for i := 0; i < items.len; i++ {
+		if items[i].key.len > 0 {
+			unsafe { items[i].key.free() }
+		}
+		if items[i].old_value.len > 0 {
+			unsafe { items[i].old_value.free() }
+		}
+		if items[i].new_value.len > 0 {
+			unsafe { items[i].new_value.free() }
+		}
+	}
+	if items.cap > 0 {
+		unsafe { items.free() }
+	}
+}
+
+// Independent O(|A| * |B|) nested-loop + insertion-sort reference oracle for diff_snapshots.
+fn oracle_diff_snapshots_nested(a Snapshot, b Snapshot, repl string) []OracleDiffItem {
+	mut out := []OracleDiffItem{cap: a.values.len + b.values.len}
+	for i := 0; i < a.values.len; i++ {
+		ra := a.values[i]
+		mut found := -1
+		for j := 0; j < b.values.len; j++ {
+			if b.values[j].key == ra.key {
+				found = j
+				break
+			}
+		}
+		if found < 0 {
+			out << OracleDiffItem{
+				key:       own_str(ra.key)
+				kind:      .removed
+				old_type:  ra.value_type
+				new_type:  .unset
+				old_value: if ra.sensitive { own_str(repl) } else { oracle_format_resolved_val(ra) }
+				new_value: ''
+				sensitive: ra.sensitive
+			}
+		} else {
+			rb := b.values[found]
+			same := ra.value_type == rb.value_type && match ra.value_type {
+				.str_val { ra.str_val == rb.str_val }
+				.int_val { ra.int_val == rb.int_val }
+				.bool_val { ra.bool_val == rb.bool_val }
+				.unset { true }
+			}
+			if !same {
+				sens := ra.sensitive || rb.sensitive
+				out << OracleDiffItem{
+					key:       own_str(ra.key)
+					kind:      .changed
+					old_type:  ra.value_type
+					new_type:  rb.value_type
+					old_value: if sens { own_str(repl) } else { oracle_format_resolved_val(ra) }
+					new_value: if sens { own_str(repl) } else { oracle_format_resolved_val(rb) }
+					sensitive: sens
+				}
+			}
+		}
+	}
+	for j := 0; j < b.values.len; j++ {
+		rb := b.values[j]
+		mut found := false
+		for i := 0; i < a.values.len; i++ {
+			if a.values[i].key == rb.key {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out << OracleDiffItem{
+				key:       own_str(rb.key)
+				kind:      .added
+				old_type:  .unset
+				new_type:  rb.value_type
+				old_value: ''
+				new_value: if rb.sensitive { own_str(repl) } else { oracle_format_resolved_val(rb) }
+				sensitive: rb.sensitive
+			}
+		}
+	}
+	// Insertion sort by key ascending.
+	for i := 1; i < out.len; i++ {
+		item := out[i]
+		mut k := i - 1
+		for k >= 0 && out[k].key > item.key {
+			out[k + 1] = out[k]
+			k--
+		}
+		out[k + 1] = item
+	}
+	return out
+}
+
+fn oracle_format_diff_items(items []OracleDiffItem) string {
+	if items.len == 0 {
+		return ''
+	}
+	mut total := 0
+	for i := 0; i < items.len; i++ {
+		if i > 0 {
+			total++
+		}
+		it := items[i]
+		total += 2 + it.key.len + 1
+		match it.kind {
+			.added { total += it.new_value.len }
+			.removed { total += it.old_value.len }
+			.changed { total += it.old_value.len + 4 + it.new_value.len }
+			.unset {}
+		}
+	}
+	unsafe {
+		mut out := malloc_noscan(total + 1)
+		mut pos := 0
+		for i := 0; i < items.len; i++ {
+			if i > 0 {
+				out[pos] = `\n`
+				pos++
+			}
+			it := items[i]
+			out[pos] = match it.kind {
+				.added { `+` }
+				.removed { `-` }
+				.changed { `~` }
+				.unset { `?` }
+			}
+			pos++
+			out[pos] = ` `
+			pos++
+			if it.key.len > 0 {
+				vmemcpy(out + pos, it.key.str, it.key.len)
+				pos += it.key.len
+			}
+			out[pos] = `=`
+			pos++
+			match it.kind {
+				.added {
+					if it.new_value.len > 0 {
+						vmemcpy(out + pos, it.new_value.str, it.new_value.len)
+						pos += it.new_value.len
+					}
+				}
+				.removed {
+					if it.old_value.len > 0 {
+						vmemcpy(out + pos, it.old_value.str, it.old_value.len)
+						pos += it.old_value.len
+					}
+				}
+				.changed {
+					if it.old_value.len > 0 {
+						vmemcpy(out + pos, it.old_value.str, it.old_value.len)
+						pos += it.old_value.len
+					}
+					vmemcpy(out + pos, c' -> ', 4)
+					pos += 4
+					if it.new_value.len > 0 {
+						vmemcpy(out + pos, it.new_value.str, it.new_value.len)
+						pos += it.new_value.len
+					}
+				}
+				.unset {}
+			}
+		}
+		out[total] = 0
+		return tos(out, total)
+	}
+}
+
+fn test_law_diff_snapshots_differential_oracle() {
+	mut rng := LawRng{
+		state: u64(0x9e3779b97f4a7c15) ^ u64(0xACE0_0003)
+	}
+	pool_n := 96
+	mut keys := []string{cap: pool_n}
+	mut str_a := []string{cap: pool_n}
+	mut str_b := []string{cap: pool_n}
+	mut int_a := []string{cap: pool_n}
+	mut int_b := []string{cap: pool_n}
+	defer {
+		free_law_strings(mut keys)
+		free_law_strings(mut str_a)
+		free_law_strings(mut str_b)
+		free_law_strings(mut int_a)
+		free_law_strings(mut int_b)
+	}
+	// Mix fixed-width, prefix/variable-length, and high-bit UTF-8 keys to exercise cmp_str tiebreaks.
+	for i := 0; i < pool_n; i++ {
+		if i % 6 == 0 {
+			keys << alloc_law_prefixed_num('k', i)
+		} else if i % 6 == 1 {
+			keys << alloc_law_prefixed_num('k.', i)
+		} else if i % 6 == 2 {
+			keys << alloc_law_prefixed_num('k_', i)
+		} else if i % 6 == 3 {
+			keys << alloc_law_prefixed_num('é_', i)
+		} else {
+			keys << alloc_law_prefixed_num('dk_', 1000 + i)
+		}
+		str_a << alloc_law_prefixed_num('SECRET_A_', i)
+		str_b << alloc_law_prefixed_num('SECRET_B_', i)
+		int_a << alloc_law_prefixed_num('', i - 40)
+		int_b << alloc_law_prefixed_num('', i * 3 - 50)
+	}
+
+	// Include empty-vs-empty, identical, disjoint, empty-vs-nonempty (both directions), sparse, dense.
+	for round := 0; round < 26; round++ {
+		mut fields_a := []FieldSpec{cap: pool_n}
+		mut fields_b := []FieldSpec{cap: pool_n}
+		mut pairs_a := []EntryView{cap: pool_n}
+		mut pairs_b := []EntryView{cap: pool_n}
+		for i := 0; i < pool_n; i++ {
+			kind_a := i % 3
+			// Occasionally shift types between A and B on later rounds.
+			kind_b := if round >= 18 && rng.next_int(8) == 0 { (i + 1) % 3 } else { kind_a }
+			sens_a := rng.next_int(4) == 0
+			sens_b := if rng.next_int(6) == 0 { !sens_a } else { sens_a }
+
+			fields_a << FieldSpec{
+				key:        keys[i]
+				value_type: if kind_a == 0 {
+					ValueType.int_val
+				} else if kind_a == 1 {
+					ValueType.bool_val
+				} else {
+					ValueType.str_val
+				}
+				sensitive:  sens_a
+			}
+			fields_b << FieldSpec{
+				key:        keys[i]
+				value_type: if kind_b == 0 {
+					ValueType.int_val
+				} else if kind_b == 1 {
+					ValueType.bool_val
+				} else {
+					ValueType.str_val
+				}
+				sensitive:  sens_b
+			}
+
+			mut in_a := false
+			mut in_b := false
+			mut same_val := false
+			if round == 0 {
+				// Both valid empty snapshots (ver == 1, len == 0).
+			} else if round == 1 {
+				// Identical non-empty snapshots.
+				in_a = true
+				in_b = true
+				same_val = true
+			} else if round == 2 {
+				// Disjoint snapshots.
+				in_a = (i & 1) == 0
+				in_b = (i & 1) == 1
+			} else if round == 3 {
+				// Empty A vs non-empty B (all added).
+				in_b = true
+			} else if round == 4 {
+				// Non-empty A vs empty B (all removed).
+				in_a = true
+			} else {
+				in_a = rng.next_int(3) != 0
+				in_b = rng.next_int(3) != 0
+				same_val = kind_a == kind_b && rng.next_int(2) == 0
+			}
+
+			va := if kind_a == 0 {
+				int_a[i]
+			} else if kind_a == 1 {
+				if (i & 1) == 0 { 'true' } else { 'false' }
+			} else {
+				str_a[i]
+			}
+			vb := if same_val {
+				va
+			} else if kind_b == 0 {
+				int_b[i]
+			} else if kind_b == 1 {
+				if (i & 1) == 0 { 'false' } else { 'true' }
+			} else {
+				str_b[i]
+			}
+
+			if in_a {
+				pairs_a << EntryView{
+					key:       keys[i]
+					raw_value: va
+					origin:    'a'
+				}
+			}
+			if in_b {
+				pairs_b << EntryView{
+					key:       keys[i]
+					raw_value: vb
+					origin:    'b'
+				}
+			}
+		}
+
+		sa_specs := [
+			SourceSpec(MemorySource{
+				source_name: 'a'
+				pairs:       pairs_a
+			}),
+		]
+		sb_specs := [
+			SourceSpec(MemorySource{
+				source_name: 'b'
+				pairs:       pairs_b
+			}),
+		]
+		mut snap_a := load_snapshot(sa_specs, Schema{
+			fields:         fields_a
+			max_violations: 8
+		}, LoadOptions{ max_entries: pool_n })!
+		mut snap_b := load_snapshot(sb_specs, Schema{
+			fields:         fields_b
+			max_violations: 8
+		}, LoadOptions{ max_entries: pool_n })!
+
+		mut repl := own_str('[REDACTED]')
+		mut diff := diff_snapshots(&snap_a, &snap_b, DiffOptions{
+			redaction_replacement: repl
+			max_changes:           pool_n * 2 + 1
+		})!
+		mut expected := oracle_diff_snapshots_nested(snap_a, snap_b, repl)
+		unsafe { repl.free() }
+
+		assert diff.is_empty() == snap_a.equals_values(snap_b)
+		assert diff.len() == expected.len
+		mut exp_add := 0
+		mut exp_rem := 0
+		mut exp_chg := 0
+		for idx := 0; idx < expected.len; idx++ {
+			exp := expected[idx]
+			match exp.kind {
+				.added { exp_add++ }
+				.removed { exp_rem++ }
+				.changed { exp_chg++ }
+				.unset {}
+			}
+			act := diff.at(idx) or {
+				assert false
+				return
+			}
+			assert act.key == exp.key
+			assert act.kind == exp.kind
+			assert act.old_type == exp.old_type
+			assert act.new_type == exp.new_type
+			assert act.old_value == exp.old_value
+			assert act.new_value == exp.new_value
+			assert act.sensitive == exp.sensitive
+			if act.sensitive {
+				assert !act.old_value.contains('SECRET_')
+				assert !act.new_value.contains('SECRET_')
+			}
+			found := diff.find(exp.key) or {
+				assert false
+				return
+			}
+			assert found.kind == exp.kind && found.old_value == exp.old_value
+				&& found.new_value == exp.new_value
+		}
+		assert diff.added_count() == exp_add
+		assert diff.removed_count() == exp_rem
+		assert diff.changed_count() == exp_chg
+
+		fmt_out := diff.format_redacted()!
+		exp_fmt := oracle_format_diff_items(expected)
+		assert fmt_out == exp_fmt
+		if fmt_out.len > 0 {
+			unsafe { fmt_out.free() }
+		}
+		if exp_fmt.len > 0 {
+			unsafe { exp_fmt.free() }
+		}
+
+		free_oracle_diff_items(mut expected)
+		diff.destroy()
+		snap_a.destroy()
+		snap_b.destroy()
+		unsafe {
+			sa_specs.free()
+			sb_specs.free()
+			pairs_a.free()
+			pairs_b.free()
+			fields_a.free()
+			fields_b.free()
+		}
+	}
+}

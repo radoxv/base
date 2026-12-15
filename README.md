@@ -117,7 +117,7 @@ Root module `base.v` (`import base`) exposes `base.version` alongside eight subm
 | [`resources`](docs/modules/resources.md) | `import base.resources` | `Limit`/`Limits`, `Cost`, atomic `Quota`, hierarchical `Budget` with rollback, opaque single-owner `Lease` |
 | [`context`](docs/modules/context.md) | `import base.context` *(alias `as bctx` alongside vlib `context`)* | Zero-alloc `background()`, monotonic deadlines (children never extend parents), idempotent `Cancel`, `remaining()`, reentrancy-safe `CancellationRegistration` |
 | [`clock`](docs/modules/clock.md) | `import base.clock` | Civil `SystemClock`, domain-tagged `Instant`/`MonotonicClock`, non-regressing `ManualClock`, RFC3339 `Timestamp`, context-aware `sleep`/`wait_until` |
-| [`config`](docs/modules/config.md) | `import base.config` | Precedence-ordered `SourceSpec`/`Source` (`memory`, `file`, `env`, `args`), `Schema` and field helpers, redacted immutable `Snapshot`, atomic `Watcher` |
+| [`config`](docs/modules/config.md) | `import base.config` | Precedence-ordered `SourceSpec`/`Source` (`memory`, `file`, `env`, `args`), `Schema` and field helpers, redacted immutable `Snapshot`, linear `diff_snapshots`, atomic `Watcher` |
 | [`realtime`](docs/modules/realtime.md) | `import base.realtime` | `ExecutionProfile`, domain-checked `Deadline`, bounded `TimingReport`, `measure`/`measure_with_budget` and closure-free `*_with_data` variants |
 
 ## Documentation
@@ -131,7 +131,7 @@ Root module `base.v` (`import base`) exposes `base.version` alongside eight subm
 Toolchain and analyzer pins live in [`.v-version`](.v-version),
 [`tools/v-commit`](tools/v-commit), [`vlint.toml`](vlint.toml) (policy schema v2),
 [`tools/drift/cli-version`](tools/drift/cli-version), and
-[`tools/drift/revision`](tools/drift/revision) (8 contracts / 75 cases, all owner-approved).
+[`tools/drift/revision`](tools/drift/revision) (8 contracts / 80 cases, owner-approved before release).
 
 ```sh
 V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate

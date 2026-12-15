@@ -1,5 +1,6 @@
 module resources
 
+import sync.stdatomic
 import base.errors
 
 fn test_limit_and_limits_validation() {
@@ -308,6 +309,19 @@ fn test_budget_options_and_uninitialized() {
 		max_active_leases: 0
 	}
 	if _ := bad_opts.validate() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_limit
+		unsafe { err.free() }
+	}
+	huge_opts := BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(10)
+			hard: finite_limit(20)
+		}
+		max_active_leases: max_int
+	}
+	if _ := huge_opts.validate() {
 		assert false
 	} else {
 		assert errors.code_of(err) == err_invalid_limit
@@ -693,4 +707,260 @@ fn test_budget_concurrent_acquire_and_close() {
 	assert root.used() == 0
 	assert child.used() == 0
 	assert child.active_leases() == 0
+}
+
+fn test_budget_slot_freelist_churn_and_generation_reuse() {
+	cap_slots := 64
+	b_val := new_budget(BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(10_000)
+			hard: finite_limit(10_000)
+		}
+		max_active_leases: cap_slots
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut b := alloc_budget(b_val)
+	defer {
+		b.destroy()
+		unsafe { free(b) }
+	}
+	mut held := []Lease{cap: cap_slots}
+	defer {
+		for i := 0; i < held.len; i++ {
+			held[i].close()
+		}
+		unsafe { held.free() }
+	}
+	for i := 0; i < cap_slots; i++ {
+		l := b.acquire(u64(i + 1)) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		held << l
+	}
+	assert b.active_leases() == u64(cap_slots)
+	// Full capacity must fail atomically without mutating used or active_leases.
+	used_before := b.used()
+	if _ := b.acquire(1) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		unsafe { err.free() }
+	}
+	assert b.used() == used_before
+	assert b.active_leases() == u64(cap_slots)
+
+	// Capture an alias of slot 10, close the real lease, reuse the slot, and verify
+	// the stale alias cannot release the newly issued lease on that same slot index.
+	mut stale_alias := held[10]
+	held[10].close()
+	mut reused := b.acquire(77) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	assert reused.is_active()
+	stale_alias.close()
+	assert reused.is_active()
+	assert b.active_leases() == u64(cap_slots)
+	held[10] = reused
+
+	// Release even slots, churn 200 acquire/close cycles, then refill all 64 slots.
+	for i := 0; i < cap_slots; i += 2 {
+		held[i].close()
+	}
+	assert b.active_leases() == u64(cap_slots / 2)
+	for r := 0; r < 200; r++ {
+		mut tmp := b.acquire(u64(1 + (r % 9))) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		assert tmp.is_active()
+		tmp.close()
+		assert !tmp.is_active()
+	}
+	for i := 0; i < cap_slots; i += 2 {
+		l := b.acquire(u64(i + 100)) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		held[i] = l
+	}
+	assert b.active_leases() == u64(cap_slots)
+	for i := 0; i < held.len; i++ {
+		held[i].close()
+	}
+	assert b.used() == 0
+	assert b.active_leases() == 0
+}
+
+fn deep_budget_worker(b_in &Budget, hard u64, iters int, ok_count_in &u64) {
+	mut b := unsafe { b_in }
+	mut acquired := u64(0)
+	for _ in 0 .. iters {
+		mut l, ok := b.try_acquire(7) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		assert b.used() <= hard
+		if ok {
+			acquired++
+			l.close()
+		}
+	}
+	stdatomic.fetch_add_u64(ok_count_in, acquired)
+}
+
+fn outliving_lease_closer(l_in &Lease) {
+	mut l := unsafe { *l_in }
+	l.close()
+	l.close()
+}
+
+fn concurrent_budget_destroyer(b_in &Budget) {
+	mut b := unsafe { b_in }
+	b.destroy()
+}
+
+fn test_budget_generation_exhaustion_rolls_back_atomically() {
+	opts := BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(100)
+			hard: finite_limit(100)
+		}
+		max_active_leases: 4
+	}
+	mut root := new_budget(opts) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut child := new_child_budget(mut root, opts) or {
+		unsafe { err.free() }
+		root.destroy()
+		assert false
+		return
+	}
+	mut l1 := child.acquire(10) or {
+		unsafe { err.free() }
+		child.destroy()
+		root.destroy()
+		assert false
+		return
+	}
+	// Force next_gen to ceiling and verify both acquire and try_acquire fail closed atomically.
+	child.state.mtx.lock()
+	child.state.next_gen = max_u64
+	free_before := child.state.free_head
+	virgin_before := child.state.next_virgin
+	child.state.mtx.unlock()
+
+	if _ := child.acquire(5) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_overflow
+		unsafe { err.free() }
+	}
+	if _, _ := child.try_acquire(5) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_overflow
+		unsafe { err.free() }
+	}
+	assert root.used() == 10
+	assert child.used() == 10
+	assert child.active_leases() == 1
+	child.state.mtx.lock()
+	assert child.state.free_head == free_before
+	assert child.state.next_virgin == virgin_before
+	child.state.mtx.unlock()
+
+	l1.close()
+	assert root.used() == 0
+	assert child.used() == 0
+	child.destroy()
+	root.destroy()
+}
+
+fn test_budget_concurrent_deep_hierarchy_and_outliving_leases() {
+	hard_lim := u64(200)
+	opts := BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(hard_lim)
+			hard: finite_limit(hard_lim)
+		}
+		max_active_leases: 32
+	}
+	mut chain := []Budget{cap: max_hierarchy_depth}
+	root := new_budget(opts) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	chain << root
+	for i := 1; i < max_hierarchy_depth; i++ {
+		c := new_child_budget(mut chain[i - 1], opts) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		chain << c
+	}
+	leaf_val := chain[max_hierarchy_depth - 1]
+	chain[max_hierarchy_depth - 1] = Budget{}
+	mut leaf := alloc_budget(leaf_val)
+
+	// 4 concurrent workers exercising depth-32 precompiled ancestor locking.
+	mut ok_count := unsafe { &u64(vcalloc(int(sizeof(u64)))) }
+	assert ok_count != unsafe { nil }
+	mut workers := []thread{cap: 4}
+	for _ in 0 .. 4 {
+		workers << spawn deep_budget_worker(leaf, hard_lim, 80, ok_count)
+	}
+	for t in workers {
+		t.wait()
+	}
+	unsafe { workers.free() }
+	assert stdatomic.load_u64(ok_count) == u64(4 * 80)
+	unsafe { free(ok_count) }
+	assert chain[0].used() == 0
+	assert leaf.used() == 0
+	assert leaf.active_leases() == 0
+
+	// Acquire 4 leases on the depth-32 leaf, destroy intermediate/root budgets, and race
+	// leaf.destroy() simultaneously against 4 threads closing distinct leases (atomic ref_count).
+	mut leases := []Lease{cap: 4}
+	for i := 0; i < 4; i++ {
+		l := leaf.acquire(u64(10 + i)) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		leases << l
+	}
+	for i := 0; i < chain.len; i++ {
+		chain[i].destroy()
+	}
+	unsafe { chain.free() }
+
+	mut closers := []thread{cap: 5}
+	closers << spawn concurrent_budget_destroyer(leaf)
+	for i := 0; i < 4; i++ {
+		closers << spawn outliving_lease_closer(unsafe { &leases[i] })
+	}
+	for t in closers {
+		t.wait()
+	}
+	unsafe {
+		closers.free()
+		leases.free()
+		free(leaf)
+	}
 }

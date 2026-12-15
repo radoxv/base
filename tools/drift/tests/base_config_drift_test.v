@@ -438,6 +438,354 @@ fn run_config_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				'error_code': json2.Any(err_code)
 			})!
 		}
+		'diff_snapshots_mixed' {
+			sec_old := ctx.when_str(case_id, 'input')!
+			sec_new := ctx.when_str(case_id, 'text_arg')!
+			repl := ctx.when_str(case_id, 'policy_replacement')!
+			max_chg := int(ctx.when_int(case_id, 'int_limit')!)
+			fields := [
+				config.secret_string_field('api_key', true),
+				config.bool_field('debug', false),
+				config.string_field('host', false, true),
+				config.int_field('port', true),
+				config.bool_field('same', true),
+			]
+			pairs_a := [
+				config.EntryView{
+					key:       'api_key'
+					raw_value: sec_old
+				},
+				config.EntryView{
+					key:       'host'
+					raw_value: 'old.local'
+				},
+				config.EntryView{
+					key:       'port'
+					raw_value: '8080'
+				},
+				config.EntryView{
+					key:       'same'
+					raw_value: 'true'
+				},
+			]
+			pairs_b := [
+				config.EntryView{
+					key:       'api_key'
+					raw_value: sec_new
+				},
+				config.EntryView{
+					key:       'debug'
+					raw_value: 'true'
+				},
+				config.EntryView{
+					key:       'port'
+					raw_value: '9090'
+				},
+				config.EntryView{
+					key:       'same'
+					raw_value: 'true'
+				},
+			]
+			specs_a := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'a'
+					pairs:       pairs_a
+				}),
+			]
+			specs_b := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'b'
+					pairs:       pairs_b
+				}),
+			]
+			defer {
+				unsafe {
+					specs_a.free()
+					specs_b.free()
+					pairs_a.free()
+					pairs_b.free()
+					fields.free()
+				}
+			}
+			schema := config.Schema{
+				fields:         fields
+				max_violations: 8
+			}
+			mut snap_a := config.load_snapshot(specs_a, schema, config.LoadOptions{
+				max_entries: 16
+			})!
+			defer {
+				snap_a.destroy()
+			}
+			mut snap_b := config.load_snapshot(specs_b, schema, config.LoadOptions{
+				max_entries: 16
+			})!
+			defer {
+				snap_b.destroy()
+			}
+			mut diff := config.diff_snapshots(&snap_a, &snap_b, config.DiffOptions{
+				redaction_replacement: repl
+				max_changes:           max_chg
+			})!
+			defer {
+				diff.destroy()
+			}
+			formatted := diff.format_redacted()!
+			defer {
+				if formatted.len > 0 {
+					unsafe { formatted.free() }
+				}
+			}
+			leaked := formatted.contains(sec_old) || formatted.contains(sec_new)
+			has_repl := formatted.contains(repl) && diff.removed_count() == 1
+			observe_case(mut ctx, case_id, {
+				'ok':             json2.Any(true)
+				'error_code':     json2.Any('')
+				'int_output':     json2.Any(i64(diff.len()))
+				'int_secondary':  json2.Any(i64(diff.added_count()))
+				'int_tertiary':   json2.Any(i64(diff.changed_count()))
+				'bool_output':    json2.Any(leaked)
+				'bool_secondary': json2.Any(has_repl)
+				'text_output':    json2.Any(formatted)
+			})!
+		}
+		'diff_snapshots_identical' {
+			port_str := ctx.when_str(case_id, 'input')!
+			repl := ctx.when_str(case_id, 'policy_replacement')!
+			max_chg := int(ctx.when_int(case_id, 'int_limit')!)
+			fields := [config.int_field('port', true)]
+			pairs := [
+				config.EntryView{
+					key:       'port'
+					raw_value: port_str
+				},
+			]
+			specs := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'mem'
+					pairs:       pairs
+				}),
+			]
+			defer {
+				unsafe {
+					specs.free()
+					pairs.free()
+					fields.free()
+				}
+			}
+			schema := config.Schema{
+				fields:         fields
+				max_violations: 4
+			}
+			mut snap_a := config.load_snapshot(specs, schema, config.LoadOptions{
+				max_entries: 8
+			})!
+			defer {
+				snap_a.destroy()
+			}
+			mut snap_b := config.load_snapshot(specs, schema, config.LoadOptions{
+				max_entries: 8
+			})!
+			defer {
+				snap_b.destroy()
+			}
+			mut diff := config.diff_snapshots(&snap_a, &snap_b, config.DiffOptions{
+				redaction_replacement: repl
+				max_changes:           max_chg
+			})!
+			defer {
+				diff.destroy()
+			}
+			parity := diff.is_empty() && snap_a.equals_values(snap_b)
+			observe_case(mut ctx, case_id, {
+				'ok':          json2.Any(true)
+				'error_code':  json2.Any('')
+				'int_output':  json2.Any(i64(diff.len()))
+				'bool_output': json2.Any(parity)
+			})!
+		}
+		'diff_snapshots_uninitialized' {
+			repl := ctx.when_str(case_id, 'policy_replacement')!
+			max_chg := int(ctx.when_int(case_id, 'int_limit')!)
+			fields := [config.int_field('port', true)]
+			pairs := [
+				config.EntryView{
+					key:       'port'
+					raw_value: '8080'
+				},
+			]
+			specs := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'mem'
+					pairs:       pairs
+				}),
+			]
+			defer {
+				unsafe {
+					specs.free()
+					pairs.free()
+					fields.free()
+				}
+			}
+			schema := config.Schema{
+				fields:         fields
+				max_violations: 4
+			}
+			mut snap_b := config.load_snapshot(specs, schema, config.LoadOptions{
+				max_entries: 8
+			})!
+			defer {
+				snap_b.destroy()
+			}
+			uninit := config.Snapshot{}
+			mut ok := true
+			mut err_code := ''
+			mut diff := config.diff_snapshots(&uninit, &snap_b, config.DiffOptions{
+				redaction_replacement: repl
+				max_changes:           max_chg
+			}) or {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				errors.destroy_error(err)
+				config.SnapshotDiff{}
+			}
+			diff.destroy()
+			observe_case(mut ctx, case_id, {
+				'ok':         json2.Any(ok)
+				'error_code': json2.Any(err_code)
+			})!
+		}
+		'diff_snapshots_invalid_options' {
+			repl := ctx.when_str(case_id, 'policy_replacement')!
+			max_chg := int(ctx.when_int(case_id, 'int_limit')!)
+			fields := [config.int_field('port', true)]
+			pairs := [
+				config.EntryView{
+					key:       'port'
+					raw_value: '8080'
+				},
+			]
+			specs := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'mem'
+					pairs:       pairs
+				}),
+			]
+			defer {
+				unsafe {
+					specs.free()
+					pairs.free()
+					fields.free()
+				}
+			}
+			schema := config.Schema{
+				fields:         fields
+				max_violations: 4
+			}
+			mut snap_a := config.load_snapshot(specs, schema, config.LoadOptions{
+				max_entries: 8
+			})!
+			defer {
+				snap_a.destroy()
+			}
+			mut ok := true
+			mut err_code := ''
+			mut diff := config.diff_snapshots(&snap_a, &snap_a, config.DiffOptions{
+				redaction_replacement: repl
+				max_changes:           max_chg
+			}) or {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				errors.destroy_error(err)
+				config.SnapshotDiff{}
+			}
+			diff.destroy()
+			observe_case(mut ctx, case_id, {
+				'ok':         json2.Any(ok)
+				'error_code': json2.Any(err_code)
+			})!
+		}
+		'diff_snapshots_max_changes' {
+			repl := ctx.when_str(case_id, 'policy_replacement')!
+			max_chg := int(ctx.when_int(case_id, 'int_limit')!)
+			fields := [
+				config.int_field('a', true),
+				config.int_field('b', true),
+			]
+			pairs_a := [
+				config.EntryView{
+					key:       'a'
+					raw_value: '1'
+				},
+				config.EntryView{
+					key:       'b'
+					raw_value: '2'
+				},
+			]
+			pairs_b := [
+				config.EntryView{
+					key:       'a'
+					raw_value: '10'
+				},
+				config.EntryView{
+					key:       'b'
+					raw_value: '20'
+				},
+			]
+			specs_a := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'a'
+					pairs:       pairs_a
+				}),
+			]
+			specs_b := [
+				config.SourceSpec(config.MemorySource{
+					source_name: 'b'
+					pairs:       pairs_b
+				}),
+			]
+			defer {
+				unsafe {
+					specs_a.free()
+					specs_b.free()
+					pairs_a.free()
+					pairs_b.free()
+					fields.free()
+				}
+			}
+			schema := config.Schema{
+				fields:         fields
+				max_violations: 4
+			}
+			mut snap_a := config.load_snapshot(specs_a, schema, config.LoadOptions{
+				max_entries: 8
+			})!
+			defer {
+				snap_a.destroy()
+			}
+			mut snap_b := config.load_snapshot(specs_b, schema, config.LoadOptions{
+				max_entries: 8
+			})!
+			defer {
+				snap_b.destroy()
+			}
+			mut ok := true
+			mut err_code := ''
+			mut diff := config.diff_snapshots(&snap_a, &snap_b, config.DiffOptions{
+				redaction_replacement: repl
+				max_changes:           max_chg
+			}) or {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				errors.destroy_error(err)
+				config.SnapshotDiff{}
+			}
+			diff.destroy()
+			observe_case(mut ctx, case_id, {
+				'ok':         json2.Any(ok)
+				'error_code': json2.Any(err_code)
+			})!
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -456,6 +804,11 @@ fn test_base_config_contract() {
 		'watcher-reload-propagates-context-canceled',
 		'field-spec-helpers-enforce-bounds-and-redaction',
 		'int-range-field-helper-rejects-inverted-bounds',
+		'diff-snapshots-sorted-added-removed-changed-and-redacted',
+		'diff-snapshots-identical-matches-equals-values',
+		'diff-snapshots-rejects-uninitialized-snapshot',
+		'diff-snapshots-rejects-empty-redaction-policy',
+		'diff-snapshots-enforces-max-changes-bound',
 	]
 	drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'base-config'

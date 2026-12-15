@@ -4,6 +4,11 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.3.0
+
+- Precompile the immutable root-to-leaf ancestor chain on `base.resources.BudgetState`, replace the linear lease slot scan with an O(1) intrusive free-list, and use atomic reference counting on `BudgetState` teardown while preserving quota conservation, root-to-leaf lock ordering, and `-gc none` safety.
+- Add linear single-pass `O(|A| + |B|)` sorted-merge configuration diff API to `base.config` (`DiffKind`, `DiffOptions`, `DiffEntryView`, `SnapshotDiff`, and `diff_snapshots`) with mandatory sensitive-key redaction, contiguous NUL-terminated string arena storage (0 allocations on identical snapshots), exact parity with `Snapshot.equals_values`, fail-closed validation on uninitialized/`.unset` inputs, and idempotent `-gc none` `destroy()`.
+
 ## 0.2.4
 
 - Replace linear O(N²) lookup, merge, per-source duplicate detection, schema validation, and `validate_entries` scans in `base.config` with a local non-owning open-addressing `[]int` FNV-1a key index (expected O(1) lookup, zero extra string clones, freed deterministically under `-gc none`) and an iterative worst-case O(N log N) stable bottom-up merge sort for resolved snapshot keys.

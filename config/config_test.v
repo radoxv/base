@@ -1440,3 +1440,725 @@ fn test_sort_resolved_values_boundaries_and_stability() {
 		destroy_resolved_values(mut items)
 	}
 }
+
+fn test_diff_snapshots_validation_and_error_atomicity() {
+	// Zero-value DiffOptions fails closed.
+	if _ := (DiffOptions{}).validate() {
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if _ := (DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           0
+	}).validate() {
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	schema := Schema{
+		fields:         [
+			int_field('a', false),
+			int_field('b', false),
+			int_field('c', false),
+		]
+		max_violations: 8
+	}
+	s_a := [
+		SourceSpec(MemorySource{
+			source_name: 'a'
+			pairs:       [
+				EntryView{
+					key:       'a'
+					raw_value: '1'
+				},
+				EntryView{
+					key:       'b'
+					raw_value: '2'
+				},
+			]
+		}),
+	]
+	s_b := [
+		SourceSpec(MemorySource{
+			source_name: 'b'
+			pairs:       [
+				EntryView{
+					key:       'a'
+					raw_value: '10'
+				},
+				EntryView{
+					key:       'c'
+					raw_value: '3'
+				},
+			]
+		}),
+	]
+	mut snap_a := load_snapshot(s_a, schema, LoadOptions{ max_entries: 8 })!
+	mut snap_b := load_snapshot(s_b, schema, LoadOptions{ max_entries: 8 })!
+	defer {
+		snap_a.destroy()
+		snap_b.destroy()
+		unsafe {
+			schema.fields.free()
+			for sp in s_a {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			for sp in s_b {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			s_a.free()
+			s_b.free()
+		}
+	}
+
+	good_opts := DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           16
+	}
+	uninit := Snapshot{}
+	// Zero-value / uninitialized snapshots fail closed on either side or nil.
+	if mut d := diff_snapshots(&uninit, &snap_b, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if mut d := diff_snapshots(&snap_a, &uninit, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if mut d := diff_snapshots(unsafe { nil }, &snap_b, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	// Exceeding max_changes fails closed with err_limit_exceeded and 0 leaks (partial DiffBuilder cleaned up).
+	if mut d := diff_snapshots(&snap_a, &snap_b, DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           2
+	}) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// Malformed internal snapshot with .unset value_type fails closed atomically across all 4 branches:
+	// main-loop b, main-loop a, unmatched tail b, and unmatched tail a.
+	mut bad_b_vals := []ResolvedValue{cap: 2}
+	bad_b_vals << ResolvedValue{
+		key:        own_str('a')
+		value_type: .int_val
+		int_val:    99
+		origin:     own_str('m')
+		kind:       .memory
+	}
+	bad_b_vals << ResolvedValue{
+		key:        own_str('b')
+		value_type: .unset
+		origin:     own_str('m')
+		kind:       .memory
+	}
+	mut malformed_main := Snapshot{
+		ver:    1
+		values: bad_b_vals
+	}
+	defer {
+		malformed_main.destroy()
+	}
+	if mut d := diff_snapshots(&snap_a, &malformed_main, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if mut d := diff_snapshots(&malformed_main, &snap_a, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	mut bad_tail_vals := []ResolvedValue{cap: 2}
+	bad_tail_vals << ResolvedValue{
+		key:        own_str('a')
+		value_type: .int_val
+		int_val:    99
+		origin:     own_str('m')
+		kind:       .memory
+	}
+	bad_tail_vals << ResolvedValue{
+		key:        own_str('zzz_tail')
+		value_type: .unset
+		origin:     own_str('m')
+		kind:       .memory
+	}
+	mut malformed_tail := Snapshot{
+		ver:    1
+		values: bad_tail_vals
+	}
+	defer {
+		malformed_tail.destroy()
+	}
+	if mut d := diff_snapshots(&snap_a, &malformed_tail, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+	if mut d := diff_snapshots(&malformed_tail, &snap_a, good_opts) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+}
+
+fn test_diff_snapshots_exact_max_changes_and_prefix_utf8_keys() {
+	// 1. Exact max_changes boundary (>16, non-power-of-2: 20 changes) + max_changes == max_int.
+	n := 20
+	mut keys := []string{cap: n}
+	mut vals := []string{cap: n}
+	mut fields := []FieldSpec{cap: n}
+	mut pairs_b := []EntryView{cap: n}
+	defer {
+		for i := 0; i < keys.len; i++ {
+			unsafe { keys[i].free() }
+		}
+		for i := 0; i < vals.len; i++ {
+			unsafe { vals[i].free() }
+		}
+		unsafe {
+			(&array(&keys)).free()
+			(&array(&vals)).free()
+			fields.free()
+			pairs_b.free()
+		}
+	}
+	for i := 0; i < n; i++ {
+		k := alloc_test_key('bnd_', 100 + i)
+		v := alloc_test_key('', i + 1)
+		keys << k
+		vals << v
+		fields << int_field(k, false)
+		pairs_b << EntryView{
+			key:       k
+			raw_value: v
+			origin:    'b'
+		}
+	}
+	s_empty := [SourceSpec(MemorySource{
+		source_name: 'a'
+		pairs:       []
+	})]
+	s_full := [SourceSpec(MemorySource{
+		source_name: 'b'
+		pairs:       pairs_b
+	})]
+	defer {
+		unsafe {
+			s_empty.free()
+			s_full.free()
+		}
+	}
+	sch := Schema{
+		fields:         fields
+		max_violations: 8
+	}
+	mut snap_empty := load_snapshot(s_empty, sch, LoadOptions{ max_entries: 32 })!
+	mut snap_full := load_snapshot(s_full, sch, LoadOptions{ max_entries: 32 })!
+	defer {
+		snap_empty.destroy()
+		snap_full.destroy()
+	}
+
+	// Exact fit (20 == 20) must succeed and exercise growth clamping to eff_limit.
+	mut exact_d := diff_snapshots(&snap_empty, &snap_full, DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           20
+	})!
+	assert exact_d.len() == 20 && exact_d.added_count() == 20
+	exact_d.destroy()
+
+	// N-1 (19 < 20) must fail closed with err_limit_exceeded and 0 leaks.
+	if mut d := diff_snapshots(&snap_empty, &snap_full, DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           19
+	}) {
+		d.destroy()
+		assert false
+	} else {
+		assert err.code() == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// max_changes == max_int must not overflow entry capacity math.
+	mut huge_cap_d := diff_snapshots(&snap_empty, &snap_full, DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           max_int
+	})!
+	assert huge_cap_d.len() == 20
+	huge_cap_d.destroy()
+
+	// 2. Prefix, mixed-length, and high-bit UTF-8 (>= 0x80) keys + caller-owned replacement freed early.
+	pfx_fields := [
+		string_field('a', false, false),
+		string_field('a.b', false, false),
+		string_field('aa', false, false),
+		string_field('ab', false, false),
+		string_field('db', false, false),
+		string_field('db.host', false, false),
+		string_field('db_host', false, false),
+		secret_string_field('é', false),
+		string_field('éz', false, false),
+	]
+	pfx_a := [
+		SourceSpec(MemorySource{
+			source_name: 'a'
+			pairs:       [
+				EntryView{
+					key:       'a'
+					raw_value: '1'
+				},
+				EntryView{
+					key:       'a.b'
+					raw_value: 'same'
+				},
+				EntryView{
+					key:       'db'
+					raw_value: 'old'
+				},
+				EntryView{
+					key:       'db_host'
+					raw_value: 'h1'
+				},
+				EntryView{
+					key:       'é'
+					raw_value: 'RAW_UTF8_OLD'
+				},
+			]
+		}),
+	]
+	pfx_b := [
+		SourceSpec(MemorySource{
+			source_name: 'b'
+			pairs:       [
+				EntryView{
+					key:       'a.b'
+					raw_value: 'same'
+				},
+				EntryView{
+					key:       'aa'
+					raw_value: '2'
+				},
+				EntryView{
+					key:       'ab'
+					raw_value: '3'
+				},
+				EntryView{
+					key:       'db'
+					raw_value: 'new'
+				},
+				EntryView{
+					key:       'db.host'
+					raw_value: 'h0'
+				},
+				EntryView{
+					key:       'é'
+					raw_value: 'RAW_UTF8_NEW'
+				},
+				EntryView{
+					key:       'éz'
+					raw_value: 'z1'
+				},
+			]
+		}),
+	]
+	mut pa := load_snapshot(pfx_a, Schema{
+		fields:         pfx_fields
+		max_violations: 8
+	}, LoadOptions{ max_entries: 16 })!
+	mut pb := load_snapshot(pfx_b, Schema{
+		fields:         pfx_fields
+		max_violations: 8
+	}, LoadOptions{ max_entries: 16 })!
+	defer {
+		pa.destroy()
+		pb.destroy()
+		unsafe {
+			pfx_fields.free()
+			for sp in pfx_a {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			for sp in pfx_b {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			pfx_a.free()
+			pfx_b.free()
+		}
+	}
+
+	mut owned_repl := own_str('[OWNED_MASK]')
+	mut pfx_diff := diff_snapshots(&pa, &pb, DiffOptions{
+		redaction_replacement: owned_repl
+		max_changes:           16
+	})!
+	// Free caller's replacement string immediately to prove SnapshotDiff owns its copy.
+	unsafe { owned_repl.free() }
+	defer {
+		pfx_diff.destroy()
+	}
+
+	// Expected strict byte-lexicographic order:
+	// a (-), aa (+), ab (+), db (~), db.host (+), db_host (-), é (~, sensitive), éz (+)
+	want_keys := ['a', 'aa', 'ab', 'db', 'db.host', 'db_host', 'é', 'éz']!
+	assert pfx_diff.len() == want_keys.len
+	for idx := 0; idx < want_keys.len; idx++ {
+		ev := pfx_diff.at(idx) or {
+			assert false
+			return
+		}
+		assert ev.key == want_keys[idx]
+		found := pfx_diff.find(want_keys[idx]) or {
+			assert false
+			return
+		}
+		assert found.key == ev.key && found.kind == ev.kind
+	}
+	ev_u := pfx_diff.find('é') or {
+		assert false
+		return
+	}
+	assert ev_u.sensitive && ev_u.old_value == '[OWNED_MASK]' && ev_u.new_value == '[OWNED_MASK]'
+	if _ := pfx_diff.find('a.b') {
+		assert false
+	}
+}
+
+fn test_diff_snapshots_mixed_types_redaction_and_lifecycle() {
+	schema_a := Schema{
+		fields:         [
+			secret_string_field('api_key', true),
+			bool_field('flag', true),
+			string_field('flip_to_plain', false, false),
+			string_field('flip_to_secret', false, false),
+			int_field('max_v', true),
+			int_field('min_v', true),
+			string_field('removed_plain', false, false),
+			secret_string_field('removed_secret', false),
+			string_field('same_plain', true, false),
+			secret_string_field('same_secret', true),
+			int_field('type_shift', true),
+		]
+		allow_unknown:  true
+		max_violations: 16
+	}
+	// Flip sensitivity on flip_to_plain (true in A -> false in B) and flip_to_secret (false -> true).
+	mut fields_a := schema_a.fields.clone()
+	fields_a[2] = FieldSpec{
+		key:        'flip_to_plain'
+		value_type: .str_val
+		sensitive:  true
+	}
+	sch_a := Schema{
+		fields:         fields_a
+		allow_unknown:  true
+		max_violations: 16
+	}
+	schema_b := Schema{
+		fields:         [
+			string_field('added_empty', false, false),
+			secret_string_field('added_secret', false),
+			secret_string_field('api_key', true),
+			bool_field('flag', true),
+			string_field('flip_to_plain', false, false),
+			secret_string_field('flip_to_secret', false),
+			int_field('max_v', true),
+			int_field('min_v', true),
+			string_field('same_plain', true, false),
+			secret_string_field('same_secret', true),
+			string_field('type_shift', true, true),
+		]
+		allow_unknown:  true
+		max_violations: 16
+	}
+	s_a := [
+		SourceSpec(MemorySource{
+			source_name: 'a'
+			pairs:       [
+				EntryView{
+					key:       'api_key'
+					raw_value: 'RAW_SECRET_OLD'
+				},
+				EntryView{
+					key:       'flag'
+					raw_value: 'true'
+				},
+				EntryView{
+					key:       'flip_to_plain'
+					raw_value: 'RAW_SECRET_WAS_SENS'
+				},
+				EntryView{
+					key:       'flip_to_secret'
+					raw_value: 'RAW_PLAIN_NOW_SENS'
+				},
+				EntryView{
+					key:       'max_v'
+					raw_value: '0'
+				},
+				EntryView{
+					key:       'min_v'
+					raw_value: '-9223372036854775808'
+				},
+				EntryView{
+					key:       'removed_plain'
+					raw_value: 'bye'
+				},
+				EntryView{
+					key:       'removed_secret'
+					raw_value: 'RAW_SECRET_GONE'
+				},
+				EntryView{
+					key:       'same_plain'
+					raw_value: ''
+				},
+				EntryView{
+					key:       'same_secret'
+					raw_value: 'RAW_SECRET_SAME'
+				},
+				EntryView{
+					key:       'type_shift'
+					raw_value: '42'
+				},
+				EntryView{
+					key:       'unk_key'
+					raw_value: 'RAW_UNK_OLD'
+				},
+			]
+		}),
+	]
+	s_b := [
+		SourceSpec(MemorySource{
+			source_name: 'b'
+			pairs:       [
+				EntryView{
+					key:       'added_empty'
+					raw_value: ''
+				},
+				EntryView{
+					key:       'added_secret'
+					raw_value: 'RAW_SECRET_ADDED'
+				},
+				EntryView{
+					key:       'api_key'
+					raw_value: 'RAW_SECRET_NEW'
+				},
+				EntryView{
+					key:       'flag'
+					raw_value: 'false'
+				},
+				EntryView{
+					key:       'flip_to_plain'
+					raw_value: 'plain_now'
+				},
+				EntryView{
+					key:       'flip_to_secret'
+					raw_value: 'RAW_SECRET_NOW'
+				},
+				EntryView{
+					key:       'max_v'
+					raw_value: '9223372036854775807'
+				},
+				EntryView{
+					key:       'min_v'
+					raw_value: '-1'
+				},
+				EntryView{
+					key:       'same_plain'
+					raw_value: ''
+				},
+				EntryView{
+					key:       'same_secret'
+					raw_value: 'RAW_SECRET_SAME'
+				},
+				EntryView{
+					key:       'type_shift'
+					raw_value: '42'
+				},
+				EntryView{
+					key:       'unk_key'
+					raw_value: 'RAW_UNK_NEW'
+				},
+			]
+		}),
+	]
+	mut snap_a := load_snapshot(s_a, sch_a, LoadOptions{ max_entries: 32 })!
+	mut snap_b := load_snapshot(s_b, schema_b, LoadOptions{ max_entries: 32 })!
+	defer {
+		unsafe {
+			schema_a.fields.free()
+			fields_a.free()
+			schema_b.fields.free()
+			for sp in s_a {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			for sp in s_b {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			s_a.free()
+			s_b.free()
+		}
+	}
+
+	opts := DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           32
+	}
+	mut diff := diff_snapshots(&snap_a, &snap_b, opts)!
+	assert !diff.is_empty()
+	assert !snap_a.equals_values(snap_b)
+
+	// Destroy both source snapshots before reading diff to prove complete ownership independence.
+	snap_a.destroy()
+	snap_b.destroy()
+
+	// Expected sorted entries (12):
+	// added: added_empty, added_secret (2)
+	// removed: removed_plain, removed_secret (2)
+	// changed: api_key, flag, flip_to_plain, flip_to_secret, max_v, min_v, type_shift, unk_key (8)
+	// omitted (unchanged): same_plain, same_secret
+	assert diff.len() == 12
+	assert diff.added_count() == 2
+	assert diff.removed_count() == 2
+	assert diff.changed_count() == 8
+	if _ := diff.at(-1) {
+		assert false
+	}
+	if _ := diff.at(12) {
+		assert false
+	}
+	if _ := diff.find('same_secret') {
+		assert false
+	}
+
+	// Verify strict ascending key order.
+	for i := 1; i < diff.len(); i++ {
+		prev := diff.at(i - 1) or {
+			assert false
+			return
+		}
+		cur := diff.at(i) or {
+			assert false
+			return
+		}
+		assert prev.key < cur.key
+	}
+
+	// Verify exact views on edge cases.
+	ev_ts := diff.find('type_shift') or {
+		assert false
+		return
+	}
+	assert ev_ts.kind == .changed && ev_ts.old_type == .int_val && ev_ts.new_type == .str_val
+	assert ev_ts.old_value == '42' && ev_ts.new_value == '42' && !ev_ts.sensitive
+
+	ev_min := diff.find('min_v') or {
+		assert false
+		return
+	}
+	assert ev_min.old_value == '-9223372036854775808' && ev_min.new_value == '-1'
+
+	ev_max := diff.find('max_v') or {
+		assert false
+		return
+	}
+	assert ev_max.old_value == '0' && ev_max.new_value == '9223372036854775807'
+
+	ev_flag := diff.find('flag') or {
+		assert false
+		return
+	}
+	assert ev_flag.old_value == 'true' && ev_flag.new_value == 'false'
+
+	ev_empty := diff.find('added_empty') or {
+		assert false
+		return
+	}
+	assert ev_empty.kind == .added && ev_empty.old_type == .unset && ev_empty.new_type == .str_val
+	assert ev_empty.old_value == '' && ev_empty.new_value == ''
+
+	// Sensitivity flips and unknown keys must redact BOTH sides.
+	sens_keys := ['api_key', 'flip_to_plain', 'flip_to_secret', 'unk_key']!
+	for k in sens_keys {
+		ev := diff.find(k) or {
+			assert false
+			return
+		}
+		assert ev.sensitive
+		assert ev.old_value == '[MASKED]' && ev.new_value == '[MASKED]'
+	}
+	ev_rs := diff.find('removed_secret') or {
+		assert false
+		return
+	}
+	assert ev_rs.sensitive && ev_rs.old_value == '[MASKED]' && ev_rs.new_value == ''
+	ev_as := diff.find('added_secret') or {
+		assert false
+		return
+	}
+	assert ev_as.sensitive && ev_as.old_value == '' && ev_as.new_value == '[MASKED]'
+
+	// Verify ZERO raw secret bytes appear in format_redacted() or even in internal arena buf.
+	formatted := diff.format_redacted()!
+	defer {
+		if formatted.len > 0 {
+			unsafe { formatted.free() }
+		}
+	}
+	raw_arena := unsafe { tos(diff.buf.data, diff.buf_used) }
+	assert !formatted.contains('RAW_')
+	assert !raw_arena.contains('RAW_')
+	assert formatted.contains('~ api_key=[MASKED] -> [MASKED]')
+	assert formatted.contains('+ added_secret=[MASKED]')
+	assert formatted.contains('- removed_secret=[MASKED]')
+
+	// Clone deep independence + idempotent destroy.
+	mut cloned := diff.clone()
+	diff.destroy()
+	diff.destroy()
+	assert diff.len() == 0 && diff.is_empty()
+	assert cloned.len() == 12
+	cloned_fmt := cloned.format_redacted()!
+	assert cloned_fmt == formatted
+	unsafe { cloned_fmt.free() }
+	cloned.destroy()
+	cloned.destroy()
+}
