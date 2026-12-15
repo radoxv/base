@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "base-config"
-intent = "Verify explicit source precedence, fail-closed schema validation, policy-driven secret redaction, immutable Snapshot, and atomic Watcher reload in base.config."
+intent = "Verify explicit source precedence, fail-closed schema validation, policy-driven secret redaction, immutable Snapshot, linear redacted SnapshotDiff, and atomic Watcher reload in base.config."
 
 [use]
 profile = "types-api@1"
@@ -113,6 +113,62 @@ when.int_input = 10
 when.int_arg = 5
 then.ok = false
 then.error_code = "7009"
+
+[cases.diff-snapshots-sorted-added-removed-changed-and-redacted]
+at = ["unit"]
+writes = []
+when.operation = "diff_snapshots_mixed"
+when.input = "secret-old-1"
+when.text_arg = "secret-new-2"
+when.policy_replacement = "[MASKED]"
+when.int_limit = 16
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.int_secondary = 1
+then.int_tertiary = 2
+then.bool_output = false
+then.bool_secondary = true
+then.text_output = "~ api_key=[MASKED] -> [MASKED]\n+ debug=true\n- host=old.local\n~ port=8080 -> 9090"
+
+[cases.diff-snapshots-identical-matches-equals-values]
+at = ["unit"]
+writes = []
+when.operation = "diff_snapshots_identical"
+when.input = "8080"
+when.policy_replacement = "[MASKED]"
+when.int_limit = 8
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.bool_output = true
+
+[cases.diff-snapshots-rejects-uninitialized-snapshot]
+at = ["unit"]
+writes = []
+when.operation = "diff_snapshots_uninitialized"
+when.policy_replacement = "[MASKED]"
+when.int_limit = 8
+then.ok = false
+then.error_code = "7013"
+
+[cases.diff-snapshots-rejects-empty-redaction-policy]
+at = ["unit"]
+writes = []
+when.operation = "diff_snapshots_invalid_options"
+when.policy_replacement = ""
+when.int_limit = 8
+then.ok = false
+then.error_code = "7013"
+
+[cases.diff-snapshots-enforces-max-changes-bound]
+at = ["unit"]
+writes = []
+when.operation = "diff_snapshots_max_changes"
+when.policy_replacement = "[MASKED]"
+when.int_limit = 1
+then.ok = false
+then.error_code = "7011"
 
 [approval]
 behavior_ref = "dr2b:ac21c819445c"

@@ -12,8 +12,8 @@ Every public type falls into one of three ownership categories:
 
 | Category | Examples | Cleanup required under `-gc none` | Copy rule |
 |---|---|---|---|
-| **Value (no heap)** | `PositiveInt`, `Range[T]`, `Bounded[T]`, `Validated[T]` (for value `T`), `Limit`, `Limits`, `Cost`, `Instant`, `Timestamp`, `SystemClock`, `MonotonicClock`, `MonotonicClockRef`, `Deadline`, `TimingSample`, `Code`, `FieldView`, `ViolationView`, `EntryView` | None | Freely copyable (except `Quota`, which is non-copyable atomic state passed by `&Quota` / `mut Quota`) |
-| **Single-owner heap value** | `TypedId[T]`, `NonEmptyString`, `NonEmptyArray[T]`, `Field`, `StructuredError`, `ErrorGroup`, `Violation`, `Report`, `ValidationContext`, `Entry`, `RawEntries`, `Snapshot`, `ExecutionProfile`, `TimingReport` | Call `destroy()` (or `errors.destroy_error(err)` for `IError`) once owned use ends | **Single owner only:** do **not** destroy shallow copies; use `.clone()` to create an independent owner |
+| **Value (no heap)** | `PositiveInt`, `Range[T]`, `Bounded[T]`, `Validated[T]` (for value `T`), `Limit`, `Limits`, `Cost`, `Instant`, `Timestamp`, `SystemClock`, `MonotonicClock`, `MonotonicClockRef`, `Deadline`, `TimingSample`, `Code`, `FieldView`, `ViolationView`, `EntryView`, `DiffEntryView` | None | Freely copyable (except `Quota`, which is non-copyable atomic state passed by `&Quota` / `mut Quota`) |
+| **Single-owner heap value** | `TypedId[T]`, `NonEmptyString`, `NonEmptyArray[T]`, `Field`, `StructuredError`, `ErrorGroup`, `Violation`, `Report`, `ValidationContext`, `Entry`, `RawEntries`, `Snapshot`, `SnapshotDiff`, `ExecutionProfile`, `TimingReport` | Call `destroy()` (or `errors.destroy_error(err)` for `IError`) once owned use ends | **Single owner only:** do **not** destroy shallow copies; use `.clone()` to create an independent owner |
 | **Shared-state handle** | `Budget` + `Lease`, `Context` + `Cancel` + `CancellationRegistration`, `ManualClock`, `Watcher` | Close lifecycle handle (`close()` / `cancel()`) and call `destroy()` on owning handles; internal heap state is freed when `ref_count == 0` | **Single owner per handle:** do not shallow-copy handles (V cannot enforce move-only statically) |
 
 ### Normative `-gc none` Invariants (Pinned to V 0.5.3)
@@ -46,7 +46,7 @@ Every public type falls into one of three ownership categories:
   - Repeated `l.close(); l.close()` on the **same `Lease` variable** is strictly idempotent (`l` is zeroed on the first call).
   - Calling `lease.close()` after `budget.close()` or `budget.destroy()` is **100% safe** for the single logical `Lease` owner because that unclosed `Lease` keeps `BudgetState` alive until `lease.close()` runs.
   - **Honest aliasing boundary:** semantic copying of `Lease` is forbidden by contract. While `BudgetState` is still alive (e.g., before `budget.destroy()` drops the last reference), closing an accidental copy `l2.close()` is generation-checked and returns quota at most once. Closing a stale alias copy **after** both `budget.destroy()` and the original `lease.close()` have already freed `BudgetState` is undefined (dangling pointer; cannot be checked in V without GC or a global handle registry).
-- **Hierarchical locking order:** Ancestor chains (fixed ceiling `max_hierarchy_depth = 32`) are collected leaf-to-root on the stack and locked strictly **root-to-leaf** before verifying/reserving, then unlocked leaf-to-root.
+- **Hierarchical locking order:** Ancestor chains (fixed ceiling `max_hierarchy_depth = 32`) are precompiled root-to-leaf as an immutable array on `BudgetState`, locked strictly **root-to-leaf** before verifying/reserving, and unlocked leaf-to-root. Reference counts on `BudgetState` use atomic `sync.stdatomic` fetch-add/fetch-sub so teardown synchronizes lock-free in the common path.
 
 ### `Context`, `Cancel`, and `CancellationRegistration` (`base.context`)
 - Parent and child `Context` nodes share ref-counted `ContextState`.
@@ -72,6 +72,7 @@ Every public type falls into one of three ownership categories:
 | `base.resources` | `Budget.acquire`, `Budget.try_acquire` | All ancestor and local `used` and `active_leases` unchanged on failure (all-or-nothing rollback) |
 | `base.context` | `with_cancel`, `with_deadline`, `with_timeout`, `on_cancel` | Parent state unchanged on invalid options/timeout, nil callback, or capacity limit |
 | `base.clock` | `ManualClock.advance(delta)` | Preflights both monotonic and wall arithmetic before mutating; both unchanged on negative delta or overflow |
+| `base.config` | `diff_snapshots` | No partial `SnapshotDiff` leaked on invalid options, uninitialized/`.unset` snapshots, or `max_changes` overflow |
 | `base.config` | `Watcher.reload`, `Watcher.wait_change` | Last valid `Snapshot` and `version` preserved completely untouched on any source/parse/validation/cancel error |
 | `base.realtime` | `measure`, `measure_with_budget`, `summarize_samples` | No partial `TimingReport` leaked; temporary scratch and reserved memory lease released immediately on error |
 

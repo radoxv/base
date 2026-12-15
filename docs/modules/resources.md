@@ -34,7 +34,7 @@ Provides application-level hierarchical resource budgets, opaque single-owner id
 ### `Budget` & `Lease` (hierarchical budgets + opaque single-owner handle)
 - `BudgetOptions { limits Limits, max_active_leases int }` — fails closed on invalid `limits` or `max_active_leases <= 0`.
 - `new_budget(opts)!`, `new_child_budget(mut parent, opts)!` (fails when `parent.depth + 1 >= max_hierarchy_depth`).
-- `acquire(amount u64) !Lease` — collects ancestor chain on stack, locks strictly **root-to-leaf**, verifies open state + hard limits + lease slot availability across every level, reserves atomically, unlocks leaf-to-root (zero mutation on failure).
+- `acquire(amount u64) !Lease` — locks the precompiled immutable root-to-leaf ancestor chain stored on `BudgetState`, verifies open state + hard limits + O(1) free-list lease slot availability across every level, reserves atomically, unlocks leaf-to-root (zero mutation on failure).
 - `try_acquire(amount u64) !(Lease, bool)` — never waits for quota availability (acquires brief internal mutexes); returns `(Lease{}, false)` when hard limit or lease slots are full.
 - `used()`, `remaining() ?u64`, `is_over_soft_limit() bool`, `active_leases()`, `is_closed()`, `close()`, `destroy()`.
 - `Lease`:

@@ -244,12 +244,18 @@ pub fn (o BudgetOptions) validate() ! {
 	if o.max_active_leases <= 0 {
 		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_active_leases must be positive')
 	}
+	// Guard V managed-array byte-size calculation (cap * sizeof(LeaseSlot) + 31 <= max_int).
+	max_slots := (u64(max_int) - u64(31)) / u64(sizeof(LeaseSlot))
+	if u64(o.max_active_leases) > max_slots {
+		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_active_leases exceeds allocation limit')
+	}
 }
 
 struct LeaseSlot {
 mut:
 	generation u64
 	amount     u64
+	next_free  int
 	active     bool
 }
 
@@ -262,8 +268,12 @@ mut:
 	closed        bool
 	ref_count     u64
 	depth         int
+	chain_len     int
 	parent        &BudgetState = unsafe { nil }
+	ancestors     [max_hierarchy_depth]&BudgetState
 	next_gen      u64
+	free_head     int
+	next_virgin   int
 	slots         []LeaseSlot
 }
 
@@ -297,12 +307,8 @@ mut:
 fn release_budget_state(st_in &BudgetState) {
 	mut cur := unsafe { st_in }
 	for cur != unsafe { nil } {
-		cur.mtx.lock()
-		cur.ref_count--
-		should_free := cur.ref_count == 0
 		parent := cur.parent
-		cur.mtx.unlock()
-		if !should_free {
+		if stdatomic.fetch_sub_u64(&cur.ref_count, 1) != 1 {
 			break
 		}
 		cur.mtx.destroy()
@@ -315,33 +321,27 @@ fn release_budget_state(st_in &BudgetState) {
 	}
 }
 
-fn collect_chain(leaf &BudgetState, mut chain [max_hierarchy_depth]&BudgetState) int {
-	mut count := 0
-	mut cur := unsafe { leaf }
-	for cur != unsafe { nil } && count < max_hierarchy_depth {
-		chain[count] = cur
-		count++
-		cur = cur.parent
-	}
-	return count
-}
-
-fn lock_chain(chain [max_hierarchy_depth]&BudgetState, count int) {
-	for i := count - 1; i >= 0; i-- {
-		chain[i].mtx.lock()
-	}
-}
-
-fn unlock_chain(chain [max_hierarchy_depth]&BudgetState, count int) {
+@[inline]
+fn lock_ancestors(st &BudgetState) {
+	count := st.chain_len
+	anc := unsafe { &st.ancestors[0] }
 	for i := 0; i < count; i++ {
-		chain[i].mtx.unlock()
+		unsafe { anc[i].mtx.lock() }
+	}
+}
+
+@[inline]
+fn unlock_ancestors(st &BudgetState) {
+	anc := unsafe { &st.ancestors[0] }
+	for i := st.chain_len - 1; i >= 0; i-- {
+		unsafe { anc[i].mtx.unlock() }
 	}
 }
 
 // new_budget creates a root Budget with explicit BudgetOptions.
 pub fn new_budget(opts BudgetOptions) !Budget {
 	opts.validate()!
-	st := &BudgetState{
+	mut st := &BudgetState{
 		mtx:           sync.new_mutex()
 		limits:        opts.limits
 		used:          0
@@ -349,10 +349,15 @@ pub fn new_budget(opts BudgetOptions) !Budget {
 		closed:        false
 		ref_count:     1
 		depth:         0
+		chain_len:     1
 		parent:        unsafe { nil }
+		ancestors:     unsafe { [max_hierarchy_depth]&BudgetState{} }
 		next_gen:      1
+		free_head:     -1
+		next_virgin:   0
 		slots:         []LeaseSlot{len: opts.max_active_leases, cap: opts.max_active_leases}
 	}
+	st.ancestors[0] = st
 	return Budget{
 		state: st
 	}
@@ -375,9 +380,9 @@ pub fn new_child_budget(mut parent Budget, opts BudgetOptions) !Budget {
 		return errors.new_literal(err_overflow, .limit_exceeded, 'budget hierarchy depth exceeded')
 	}
 	child_depth := parent.state.depth + 1
-	parent.state.ref_count++
+	stdatomic.fetch_add_u64(&parent.state.ref_count, 1)
 	parent.state.mtx.unlock()
-	st := &BudgetState{
+	mut st := &BudgetState{
 		mtx:           sync.new_mutex()
 		limits:        opts.limits
 		used:          0
@@ -385,10 +390,18 @@ pub fn new_child_budget(mut parent Budget, opts BudgetOptions) !Budget {
 		closed:        false
 		ref_count:     1
 		depth:         child_depth
+		chain_len:     child_depth + 1
 		parent:        parent.state
+		ancestors:     unsafe { [max_hierarchy_depth]&BudgetState{} }
 		next_gen:      1
+		free_head:     -1
+		next_virgin:   0
 		slots:         []LeaseSlot{len: opts.max_active_leases, cap: opts.max_active_leases}
 	}
+	for i := 0; i < child_depth; i++ {
+		st.ancestors[i] = parent.state.ancestors[i]
+	}
+	st.ancestors[child_depth] = st
 	return Budget{
 		state: st
 	}
@@ -401,60 +414,63 @@ fn (mut b Budget) acquire_impl(amount u64, fail_on_limit bool) !(Lease, bool) {
 	if amount == 0 {
 		return errors.new_literal(err_invalid_amount, .invalid_input, 'amount must be positive')
 	}
-	mut chain := unsafe { [max_hierarchy_depth]&BudgetState{} }
-	count := collect_chain(b.state, mut chain)
-	lock_chain(chain, count)
-	for i := count - 1; i >= 0; i-- {
-		node := chain[i]
+	mut leaf := b.state
+	count := leaf.chain_len
+	anc := unsafe { &leaf.ancestors[0] }
+	lock_ancestors(leaf)
+	for i := 0; i < count; i++ {
+		node := unsafe { anc[i] }
 		if node.closed {
-			unlock_chain(chain, count)
+			unlock_ancestors(leaf)
 			return errors.new_literal(err_closed, .closed, 'budget is closed')
 		}
 		if amount > max_u64 - node.used {
-			unlock_chain(chain, count)
+			unlock_ancestors(leaf)
 			return errors.new_literal(err_overflow, .invalid_input, 'budget usage overflow')
 		}
 		if node.limits.hard.k == .finite
 			&& (node.used >= node.limits.hard.val || amount > node.limits.hard.val - node.used) {
-			unlock_chain(chain, count)
+			unlock_ancestors(leaf)
 			if fail_on_limit {
 				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'budget hard limit exceeded')
 			}
 			return Lease{}, false
 		}
 	}
-	mut leaf := chain[0]
 	if leaf.next_gen == max_u64 {
-		unlock_chain(chain, count)
+		unlock_ancestors(leaf)
 		return errors.new_literal(err_overflow, .limit_exceeded, 'lease generation exhausted')
 	}
 	mut slot_idx := -1
-	for i := 0; i < leaf.slots.len; i++ {
-		if !leaf.slots[i].active {
-			slot_idx = i
-			break
-		}
-	}
-	if slot_idx < 0 {
-		unlock_chain(chain, count)
+	if leaf.free_head >= 0 {
+		slot_idx = leaf.free_head
+		leaf.free_head = leaf.slots[slot_idx].next_free
+	} else if leaf.next_virgin < leaf.slots.len {
+		slot_idx = leaf.next_virgin
+		leaf.next_virgin++
+	} else {
+		unlock_ancestors(leaf)
 		if fail_on_limit {
 			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'active lease capacity exceeded')
 		}
 		return Lease{}, false
 	}
 	for i := 0; i < count; i++ {
-		chain[i].used += amount
+		unsafe {
+			anc[i].used += amount
+		}
 	}
 	gen := leaf.next_gen
 	leaf.next_gen++
 	leaf.slots[slot_idx] = LeaseSlot{
 		generation: gen
 		amount:     amount
+		next_free:  -1
 		active:     true
 	}
 	leaf.active_leases++
-	leaf.ref_count++
-	unlock_chain(chain, count)
+	stdatomic.fetch_add_u64(&leaf.ref_count, 1)
+	unlock_ancestors(leaf)
 	return Lease{
 		state:      leaf
 		slot:       slot_idx
@@ -591,22 +607,28 @@ pub fn (mut l Lease) close() {
 	gen := l.generation
 	l = Lease{}
 
-	mut chain := unsafe { [max_hierarchy_depth]&BudgetState{} }
-	count := collect_chain(st, mut chain)
-	lock_chain(chain, count)
+	count := st.chain_len
+	anc := unsafe { &st.ancestors[0] }
+	lock_ancestors(st)
 	mut released := false
-	if slot >= 0 && slot < st.slots.len && st.slots[slot].active
-		&& st.slots[slot].generation == gen {
-		amt := st.slots[slot].amount
-		st.slots[slot].active = false
-		st.slots[slot].amount = 0
-		st.active_leases--
-		for i := 0; i < count; i++ {
-			chain[i].used -= amt
+	if slot >= 0 && slot < st.slots.len {
+		mut s := unsafe { &st.slots[slot] }
+		if s.active && s.generation == gen {
+			amt := s.amount
+			s.active = false
+			s.amount = 0
+			s.next_free = st.free_head
+			st.free_head = slot
+			st.active_leases--
+			for i := 0; i < count; i++ {
+				unsafe {
+					anc[i].used -= amt
+				}
+			}
+			released = true
 		}
-		released = true
 	}
-	unlock_chain(chain, count)
+	unlock_ancestors(st)
 	if released {
 		release_budget_state(st)
 	}
