@@ -4,6 +4,11 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Guard managed-array byte-size allocation bounds (`cap * sizeof(T) + 31 <= max_int`) across `base.errors` (`new_group`), `base.validate` (`new_report`, `check`, `check_all`, `ValidationLimits.validate`), `base.context` (`ContextOptions.validate`), `base.realtime` (`MeasureOptions.validate`, `summarize_samples`), and `base.types` (`NonEmptyArray`), preventing `u64` wrap-around heap overflows and negative-size allocation panics.
+- Switch `base.config` `FileSource` reading to a bounded incremental buffer (with checked `max_bytes <= max_int - 32`) and switch `FileSource` / `load_snapshot` / `load_from_sources` / `Watcher` entry slices to bounded dynamic growth, eliminating eager upfront allocations and `[]Entry` capacity overflows on large `max_bytes` / `max_entries` ceilings.
+- Fix `base.errors` `format_safe()` decimal formatting on `min_int` (`min_i64` signed-negation UB), align `has_code()`/`has_category()` traversal depth with `root_cause()` at `max_cause_depth`, and make `destroy_error_payload()` idempotent by clearing owned payload fields in place.
+- Harden `base.clock.sleep()` to fail closed with `err_overflow` when `now_ns + dur` overflows `u64`, guard `base.context.on_cancel()` against `next_gen == max_u64`, and evaluate finite hard limits before `u64` counter overflow in `base.resources` (`Quota.try_acquire` and `Budget.acquire`/`try_acquire`).
+
 ## 0.3.0
 
 - Precompile the immutable root-to-leaf ancestor chain on `base.resources.BudgetState`, replace the linear lease slot scan with an O(1) intrusive free-list, and use atomic reference counting on `BudgetState` teardown while preserving quota conservation, root-to-leaf lock ordering, and `-gc none` safety.

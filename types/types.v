@@ -316,10 +316,20 @@ pub fn non_empty[T](items []T) !NonEmptyArray[T] {
 	}
 }
 
+fn max_non_empty_cap[T]() int {
+	elem := u64(sizeof(T))
+	if elem == 0 {
+		return max_int
+	}
+	// Guard V managed-array byte-size calculation (cap * sizeof(T) + 31 <= max_int).
+	return int((u64(max_int) - u64(31)) / elem)
+}
+
 // non_empty_from_first constructs a NonEmptyArray[T] from a mandatory first element and rest.
-// Fails with err_overflow if 1 + rest.len overflows int.
+// Fails with err_overflow if 1 + rest.len overflows allocation capacity.
 pub fn non_empty_from_first[T](first T, rest []T) !NonEmptyArray[T] {
-	if rest.len >= max_int {
+	max_cap := max_non_empty_cap[T]()
+	if rest.len >= max_cap {
 		return errors.new_literal(err_overflow, .invalid_input, 'array capacity overflow')
 	}
 	mut out := []T{cap: 1 + rest.len}
@@ -397,10 +407,11 @@ pub fn (mut a NonEmptyArray[T]) push(value T) ! {
 		return errors.new_literal(err_empty_input, .invalid_input, 'cannot push to uninitialized array')
 	}
 	if a.items.len == a.items.cap {
-		if a.items.cap >= max_int {
+		max_cap := max_non_empty_cap[T]()
+		if a.items.cap >= max_cap {
 			return errors.new_literal(err_overflow, .invalid_input, 'array capacity overflow')
 		}
-		new_cap := if a.items.cap > max_int / 2 { max_int } else { a.items.cap * 2 }
+		new_cap := if a.items.cap > max_cap / 2 { max_cap } else { a.items.cap * 2 }
 		mut grown := []T{cap: new_cap}
 		for item in a.items {
 			grown << item

@@ -175,11 +175,11 @@ pub fn (mut q Quota) try_acquire(amount u64) !bool {
 	}
 	for {
 		cur := stdatomic.load_u64(&q.cur)
-		if amount > max_u64 - cur {
-			return errors.new_literal(err_overflow, .invalid_input, 'quota overflow')
-		}
 		if q.lim.k == .finite && (cur >= q.lim.val || amount > q.lim.val - cur) {
 			return false
+		}
+		if amount > max_u64 - cur {
+			return errors.new_literal(err_overflow, .invalid_input, 'quota overflow')
 		}
 		if stdatomic.compare_and_swap_u64(&q.cur, cur, cur + amount) {
 			return true
@@ -424,10 +424,6 @@ fn (mut b Budget) acquire_impl(amount u64, fail_on_limit bool) !(Lease, bool) {
 			unlock_ancestors(leaf)
 			return errors.new_literal(err_closed, .closed, 'budget is closed')
 		}
-		if amount > max_u64 - node.used {
-			unlock_ancestors(leaf)
-			return errors.new_literal(err_overflow, .invalid_input, 'budget usage overflow')
-		}
 		if node.limits.hard.k == .finite
 			&& (node.used >= node.limits.hard.val || amount > node.limits.hard.val - node.used) {
 			unlock_ancestors(leaf)
@@ -435,6 +431,10 @@ fn (mut b Budget) acquire_impl(amount u64, fail_on_limit bool) !(Lease, bool) {
 				return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'budget hard limit exceeded')
 			}
 			return Lease{}, false
+		}
+		if amount > max_u64 - node.used {
+			unlock_ancestors(leaf)
+			return errors.new_literal(err_overflow, .invalid_input, 'budget usage overflow')
 		}
 	}
 	if leaf.next_gen == max_u64 {

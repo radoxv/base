@@ -15,9 +15,9 @@ Provides cooperative cancellation, monotonic deadlines, parent-to-child deadline
 | `err_deadline_exceeded` | `5002` | Monotonic deadline reached or elapsed |
 | `err_invalid_timeout` | `5003` | Negative timeout or `u64` monotonic deadline overflow |
 | `err_closed` | `5004` | Operation attempted on a destroyed handle |
-| `err_limit_exceeded` | `5005` | Explicit `max_callbacks` or `max_children` capacity reached |
+| `err_limit_exceeded` | `5005` | Explicit `max_callbacks` or `max_children` capacity reached, or callback generation counter exhausted |
 | `err_uninitialized` | `5006` | Operation attempted on zero-value `Context{}` (fail closed!) |
-| `err_invalid_options` | `5007` | Non-positive `max_callbacks` or `max_children` in `ContextOptions` |
+| `err_invalid_options` | `5007` | Non-positive or allocation-overflowing `max_callbacks` or `max_children` in `ContextOptions` |
 | `err_invalid_input` | `5008` | Nil `MonotonicNowFn` or nil `CancelCallback` |
 
 ## Public Types & Operations

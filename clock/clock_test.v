@@ -779,3 +779,65 @@ fn test_timestamp_extremes_and_year_bounds() {
 		expect_err_code(err, err_invalid_timestamp)
 	}
 }
+
+fn test_sleep_rejects_monotonic_u64_overflow() {
+	init_wall := new_timestamp(1_700_000_000, 0, 0, .utc_z, 0, .manual) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	// At max_u64, any positive sleep duration overflows monotonic target and must fail closed.
+	mut mc_max := new_manual_clock(init_wall, max_u64) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		mc_max.destroy()
+	}
+	src_max := mc_max.monotonic_source() or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	ctx_max := context.background_with_clock(src_max) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	if _ := sleep(&ctx_max, time.Duration(1), time.Duration(1)) {
+		assert false, 'expected err_overflow on sleep at max_u64'
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+
+	// Near max_u64, dur exceeding remaining u64 headroom fails closed instead of saturating early.
+	mut mc_near := new_manual_clock(init_wall, max_u64 - 10) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		mc_near.destroy()
+	}
+	src_near := mc_near.monotonic_source() or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	ctx_near := context.background_with_clock(src_near) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	if _ := sleep(&ctx_near, time.Duration(11), time.Duration(5)) {
+		assert false, 'expected err_overflow on sleep target overflow'
+	} else {
+		expect_err_code(err, err_overflow)
+	}
+	// Zero duration at max_u64 remains a valid immediate no-op.
+	sleep(&ctx_max, time.Duration(0), time.Duration(1)) or {
+		unsafe { err.free() }
+		assert false
+	}
+}

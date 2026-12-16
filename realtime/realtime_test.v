@@ -918,3 +918,59 @@ fn test_measure_with_data_and_budget() {
 	}
 	assert budget.used() == 0
 }
+
+fn test_measure_options_rejects_allocation_overflow() {
+	mut prof := new_profile('x86_64', 'linux', .gc_none, .soft_deadline) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		prof.destroy()
+	}
+	// Independent boundary probes: verify exact ceiling vs +1 overflow against byte-size math.
+	div_samples := int(u64(max_int) / u64(sizeof(TimingSample)))
+	first_ovf := if u64(div_samples) * u64(sizeof(TimingSample)) + u64(31) > u64(max_int) {
+		div_samples
+	} else {
+		div_samples + 1
+	}
+	mut bad_iters := []int{cap: 3}
+	bad_iters << max_int
+	bad_iters << first_ovf
+	if sizeof(int) == 8 {
+		bad_iters << int(u64(1) << 59)
+	}
+	defer {
+		unsafe { bad_iters.free() }
+	}
+	for iters in bad_iters {
+		opts := MeasureOptions{
+			iterations:        iters
+			warmup_iterations: 0
+			deadline_budget:   time.Duration(10)
+			profile:           prof
+		}
+		if _ := opts.validate() {
+			assert false, 'expected MeasureOptions.validate overflow rejection'
+		} else {
+			assert errors.code_of(err) == err_overflow
+			unsafe { err.free() }
+		}
+		// Shared helper also guards summarize_samples().
+		if _ := validate_sample_count(iters) {
+			assert false, 'expected validate_sample_count overflow rejection'
+		} else {
+			assert errors.code_of(err) == err_overflow
+			unsafe { err.free() }
+		}
+	}
+	validate_sample_count(first_ovf - 1) or {
+		unsafe { err.free() }
+		assert false
+	}
+	validate_sample_count(1) or {
+		unsafe { err.free() }
+		assert false
+	}
+}

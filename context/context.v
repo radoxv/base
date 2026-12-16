@@ -93,10 +93,16 @@ pub:
 	max_children  int
 }
 
-// validate verifies both max_callbacks and max_children are strictly positive.
+// validate verifies both max_callbacks and max_children are strictly positive and within allocation bounds.
 pub fn (o ContextOptions) validate() ! {
 	if o.max_callbacks <= 0 || o.max_children <= 0 {
 		return errors.new_literal(err_invalid_options, .invalid_input, 'context capacities must be positive')
+	}
+	// Guard V managed-array byte-size calculation (cap * sizeof(T) + 31 <= max_int).
+	max_callbacks := (u64(max_int) - u64(31)) / u64(sizeof(CallbackSlot))
+	max_children := (u64(max_int) - u64(31)) / u64(sizeof(&ContextState))
+	if u64(o.max_callbacks) > max_callbacks || u64(o.max_children) > max_children {
+		return errors.new_literal(err_invalid_options, .invalid_input, 'context capacities exceed allocation limit')
 	}
 }
 
@@ -688,6 +694,10 @@ pub fn (mut ctx Context) on_cancel(cb CancelCallback, user_data voidptr) !Cancel
 	if found_slot < 0 {
 		ctx.state.mtx.unlock()
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'max_callbacks capacity exceeded')
+	}
+	if ctx.state.next_gen == max_u64 {
+		ctx.state.mtx.unlock()
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'callback generation exhausted')
 	}
 	gen := ctx.state.next_gen
 	ctx.state.next_gen++

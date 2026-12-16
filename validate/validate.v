@@ -188,11 +188,24 @@ mut:
 	truncated bool
 }
 
+fn max_report_violations() u64 {
+	// Guard V managed-array byte-size calculation (cap * sizeof(Violation) + 31 <= max_int).
+	return (u64(max_int) - u64(31)) / u64(sizeof(Violation))
+}
+
+fn max_context_depth() u64 {
+	// Guard V managed-array byte-size calculation (cap * sizeof(string) + 31 <= max_int).
+	return (u64(max_int) - u64(31)) / u64(sizeof(string))
+}
+
 // new_report constructs a Report with explicit positive max_violations (no hidden default).
-// Rejects max_violations <= 0 with err_invalid_limit. Pre-allocates exact capacity.
+// Rejects max_violations <= 0 or allocation-overflowing values with err_invalid_limit. Pre-allocates exact capacity.
 pub fn new_report(max_violations int) !Report {
 	if max_violations <= 0 {
 		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_violations must be > 0')
+	}
+	if u64(max_violations) > max_report_violations() {
+		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_violations exceeds allocation limit')
 	}
 	return Report{
 		max_violations: max_violations
@@ -290,10 +303,13 @@ pub fn (mut r Report) destroy() {
 pub type Rule[T] = fn (T, mut Report) !
 
 // check runs a single rule on value and returns an owned Report.
-// Rejects nil rule with err_nil_rule and max_violations <= 0 with err_invalid_limit.
+// Rejects nil rule with err_nil_rule and max_violations <= 0 (or allocation overflow) with err_invalid_limit.
 pub fn check[T](value T, rule Rule[T], max_violations int) !Report {
 	if max_violations <= 0 {
 		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_violations must be > 0')
+	}
+	if u64(max_violations) > max_report_violations() {
+		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_violations exceeds allocation limit')
 	}
 	if rule == unsafe { nil } {
 		return errors.new_literal(err_nil_rule, .invalid_input, 'validation rule cannot be nil')
@@ -329,6 +345,9 @@ pub fn check[T](value T, rule Rule[T], max_violations int) !Report {
 pub fn check_all[T](value T, rules []Rule[T], max_violations int) !Report {
 	if max_violations <= 0 {
 		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_violations must be > 0')
+	}
+	if u64(max_violations) > max_report_violations() {
+		return errors.new_literal(err_invalid_limit, .invalid_input, 'max_violations exceeds allocation limit')
 	}
 	for i := 0; i < rules.len; i++ {
 		rule := rules[i]
@@ -371,10 +390,13 @@ pub:
 	max_depth      int
 }
 
-// validate verifies all three limits are strictly positive.
+// validate verifies all three limits are strictly positive and within allocation bounds.
 pub fn (l ValidationLimits) validate() ! {
 	if l.max_violations <= 0 || l.max_steps <= 0 || l.max_depth <= 0 {
 		return errors.new_literal(err_invalid_limit, .invalid_input, 'validation limits must be > 0')
+	}
+	if u64(l.max_violations) > max_report_violations() || u64(l.max_depth) > max_context_depth() {
+		return errors.new_literal(err_invalid_limit, .invalid_input, 'validation limits exceed allocation limit')
 	}
 }
 

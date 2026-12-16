@@ -237,7 +237,7 @@ fn load_snapshot_from_owned(sources []OwnedSourceSpec, schema Schema, opts LoadO
 	defer {
 		merge_idx.destroy()
 	}
-	mut merged := []Entry{cap: opts.max_entries}
+	mut merged := []Entry{cap: initial_merged_cap(opts.max_entries, schema.fields.len)}
 	for i in 0 .. sources.len {
 		mut raw := read_source_spec(sources[i].spec) or {
 			destroy_entries(mut merged)

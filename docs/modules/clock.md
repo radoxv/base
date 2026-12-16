@@ -16,7 +16,7 @@ Context termination during `sleep`/`wait_until` propagates `context.err_canceled
 | `err_invalid_timestamp` | `6001` | Malformed RFC3339 syntax, invalid calendar date/time, leap second `60`, year outside `0000..9999`, or zero-value `Timestamp{}` |
 | `err_invalid_offset` | `6002` | Offset outside `-23:59..+23:59` or invalid offset/`OffsetKind` combination |
 | `err_negative_advance` | `6003` | Negative `delta` (including `min_i64`) passed to `ManualClock.advance(delta)` |
-| `err_overflow` | `6004` | Arithmetic overflow advancing monotonic or wall timestamp |
+| `err_overflow` | `6004` | Arithmetic overflow advancing monotonic/wall timestamp or computing `sleep` monotonic target |
 | `err_invalid_duration` | `6007` | Negative duration or non-positive `poll_step` |
 | `err_invalid_source` | `6008` | `.unset` or mismatched `TimeSource`, or uninitialized `SystemClock`/`ManualClock` |
 | `err_clock_domain_mismatch` | `6009` | `Instant` passed to a clock from a different monotonic `domain_id` |
