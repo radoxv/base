@@ -741,3 +741,15 @@ fn test_positive_int_checked_value() {
 		expect_err_code(err, err_validation_failed)
 	}
 }
+
+fn test_non_empty_array_max_cap_allocation_bound() {
+	cap_int := max_non_empty_cap[int]()
+	assert cap_int > 0
+	assert u64(cap_int) * u64(sizeof(int)) + u64(31) <= u64(max_int)
+	assert (u64(cap_int) + u64(1)) * u64(sizeof(int)) + u64(31) > u64(max_int)
+
+	cap_str := max_non_empty_cap[string]()
+	assert cap_str > 0
+	assert u64(cap_str) * u64(sizeof(string)) + u64(31) <= u64(max_int)
+	assert (u64(cap_str) + u64(1)) * u64(sizeof(string)) + u64(31) > u64(max_int)
+}

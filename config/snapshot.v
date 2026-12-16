@@ -42,7 +42,7 @@ pub fn load_snapshot(sources []SourceSpec, schema Schema, opts LoadOptions) !Sna
 	defer {
 		merge_idx.destroy()
 	}
-	mut merged := []Entry{cap: opts.max_entries}
+	mut merged := []Entry{cap: initial_merged_cap(opts.max_entries, schema.fields.len)}
 	for i in 0 .. sources.len {
 		mut raw := read_source_spec(sources[i]) or {
 			destroy_entries(mut merged)
@@ -83,7 +83,7 @@ pub fn load_from_sources(sources []Source, schema Schema, opts LoadOptions) !Sna
 	defer {
 		merge_idx.destroy()
 	}
-	mut merged := []Entry{cap: opts.max_entries}
+	mut merged := []Entry{cap: initial_merged_cap(opts.max_entries, schema.fields.len)}
 	for i in 0 .. sources.len {
 		mut raw := sources[i].read_all() or {
 			destroy_entries(mut merged)
@@ -549,7 +549,7 @@ fn merge_raw_into(mut merged []Entry, mut merge_idx KeyIndex, raw RawEntries, ma
 			}
 			merge_idx.ensure_entries(merged, merged.len + 1)!
 			new_idx := merged.len
-			merged << raw.items[j].clone()
+			append_entry_bounded(mut merged, raw.items[j].clone(), max_entries)!
 			merge_idx.put_new_hash(h, new_idx)!
 		}
 	}

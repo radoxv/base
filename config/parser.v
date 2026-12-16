@@ -24,12 +24,30 @@ pub fn (s FileSource) kind() SourceKind {
 	return .file
 }
 
+fn grow_file_read_buf(mut buf []u8, total int, read_limit int) {
+	next_len := if buf.len > read_limit / 2 { read_limit } else { buf.len * 2 }
+	mut next_buf := []u8{len: next_len}
+	if total > 0 {
+		unsafe {
+			vmemcpy(next_buf.data, buf.data, total)
+		}
+	}
+	unsafe {
+		if buf.cap > 0 {
+			buf.free()
+		}
+		buf = next_buf
+	}
+}
+
 // read_all opens and strictly parses s.path within max_bytes and max_entries.
 pub fn (s FileSource) read_all() !RawEntries {
 	if s.path.len == 0 || has_nul_byte(s.path) {
 		return errors.new_literal(err_missing_source, .not_found, 'empty config file path')
 	}
-	if s.max_bytes <= 0 || s.max_bytes >= max_int || s.max_entries <= 0 {
+	// Guard V managed-array byte-size calculation ((max_bytes + 1) + 31 <= max_int).
+	max_file_bytes := u64(max_int) - config_array_header_overhead - u64(1)
+	if s.max_bytes <= 0 || u64(s.max_bytes) > max_file_bytes || s.max_entries <= 0 {
 		return errors.new_literal(err_invalid_schema, .invalid_input, 'file source limits must be valid positive bounds')
 	}
 	mut f := os.open(s.path) or {
@@ -59,9 +77,14 @@ pub fn (s FileSource) read_all() !RawEntries {
 			return errors.new_literal(err_missing_source, .not_found, 'config path is not a regular file')
 		}
 	}
-	mut buf := []u8{len: s.max_bytes + 1}
+	read_limit := s.max_bytes + 1
+	init_buf_len := if read_limit < 4096 { read_limit } else { 4096 }
+	mut buf := []u8{len: init_buf_len}
 	mut total := 0
 	for total <= s.max_bytes {
+		if total == buf.len {
+			grow_file_read_buf(mut buf, total, read_limit)
+		}
 		mut chunk := unsafe { buf[total..] }
 		n := f.read(mut chunk) or {
 			is_eof := err is os.Eof
@@ -93,10 +116,13 @@ pub fn (s FileSource) read_all() !RawEntries {
 	// Each valid entry requires at least 3 bytes plus newline separators (`k=v\n`),
 	// so (total + 1) / 4 is an exact upper bound on parsed entries (0 for empty files).
 	max_possible := (total + 1) / 4
-	init_cap := if s.max_entries < max_possible { s.max_entries } else { max_possible }
+	max_alloc := max_entry_slice_cap()
+	eff_entries := if s.max_entries < max_alloc { s.max_entries } else { max_alloc }
+	bounded_cap := if eff_entries < max_possible { eff_entries } else { max_possible }
+	init_cap := if bounded_cap < 64 { bounded_cap } else { 64 }
 	// Cap initial hash-index hint so comment-heavy files with large limits never fail
 	// upfront; parse_file_lines grows key_idx on actual entry insertion via ensure_entries.
-	init_key_hint := if init_cap < 65536 { init_cap } else { 65536 }
+	init_key_hint := if bounded_cap < 65536 { bounded_cap } else { 65536 }
 	mut items := []Entry{cap: init_cap}
 	res := parse_file_content(content, s.path, s.max_entries, init_key_hint, mut items)
 	unsafe { buf.free() }
@@ -226,12 +252,12 @@ fn parse_file_lines(content string, path string, max_entries int, mut items []En
 		}
 		key_owned := alloc_joined_key(*sec_ref, content, k_start, k_end)
 		new_idx := items.len
-		items << Entry{
+		append_entry_bounded(mut items, Entry{
 			k:   key_owned
 			val: val_owned
 			org: own_str(path)
 			knd: .file
-		}
+		}, max_entries)!
 		key_idx.put_new_hash(h, new_idx)!
 		pos = next_pos
 	}

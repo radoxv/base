@@ -819,7 +819,8 @@ pub fn (mut c ManualClock) destroy() {
 
 // sleep waits cooperatively for dur using poll_step intervals, propagating context.err_canceled (5001),
 // context.err_deadline_exceeded (5002), or context.err_uninitialized (5006) directly.
-// Rejects dur < 0 or poll_step <= 0 with err_invalid_duration.
+// Rejects dur < 0 or poll_step <= 0 with err_invalid_duration, and monotonic target overflow
+// (now_ns + dur > max_u64) with err_overflow.
 pub fn sleep(ctx &context.Context, dur time.Duration, poll_step time.Duration) ! {
 	if i64(dur) < 0 || i64(poll_step) <= 0 {
 		return errors.new_literal(err_invalid_duration, .invalid_input, 'invalid sleep duration or poll_step')
@@ -831,7 +832,10 @@ pub fn sleep(ctx &context.Context, dur time.Duration, poll_step time.Duration) !
 	src := ctx.clock_source()
 	start := src.now_ns()
 	dur_ns := u64(dur)
-	target := if dur_ns > max_u64 - start { max_u64 } else { start + dur_ns }
+	if dur_ns > max_u64 - start {
+		return errors.new_literal(err_overflow, .invalid_input, 'sleep target overflow')
+	}
+	target := start + dur_ns
 	for {
 		ctx.check()!
 		cur := src.now_ns()

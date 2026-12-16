@@ -706,3 +706,87 @@ fn test_run_with_context_lifecycle_and_truncation() {
 		assert code == err_nil_rule
 	}
 }
+
+fn test_validation_limits_reject_allocation_overflow() {
+	// Independent probes without subtracting header overhead: exact division must fail due to +31 overhead.
+	div_v := int(u64(max_int) / u64(sizeof(Violation)))
+	div_d := int(u64(max_int) / u64(sizeof(string)))
+
+	mut rules := []fn (SampleConfig, mut Report) !{cap: 1}
+	rules << rule_check_min
+	defer {
+		unsafe { rules.free() }
+	}
+
+	mut bad_v := []int{cap: 2}
+	bad_v << max_int
+	bad_v << div_v
+	defer {
+		unsafe { bad_v.free() }
+	}
+	for cap_val in bad_v {
+		if mut rep := new_report(cap_val) {
+			rep.destroy()
+			assert false
+		} else {
+			code := err.code()
+			msg := err.msg()
+			assert code == err_invalid_limit
+			assert msg == 'max_violations exceeds allocation limit'
+			errors.destroy_error(err)
+		}
+		if mut rep := check(SampleConfig{}, rule_check_min, cap_val) {
+			rep.destroy()
+			assert false
+		} else {
+			code := err.code()
+			msg := err.msg()
+			assert code == err_invalid_limit
+			assert msg == 'max_violations exceeds allocation limit'
+			errors.destroy_error(err)
+		}
+		if mut rep := check_all(SampleConfig{}, rules, cap_val) {
+			rep.destroy()
+			assert false
+		} else {
+			code := err.code()
+			msg := err.msg()
+			assert code == err_invalid_limit
+			assert msg == 'max_violations exceeds allocation limit'
+			errors.destroy_error(err)
+		}
+		if mut vc := new_context(ValidationLimits{
+			max_violations: cap_val
+			max_steps:      4
+			max_depth:      4
+		}) {
+			vc.destroy()
+			assert false
+		} else {
+			code := err.code()
+			errors.destroy_error(err)
+			assert code == err_invalid_limit
+		}
+	}
+
+	mut bad_d := []int{cap: 2}
+	bad_d << max_int
+	bad_d << div_d
+	defer {
+		unsafe { bad_d.free() }
+	}
+	for depth_val in bad_d {
+		if mut vc := new_context(ValidationLimits{
+			max_violations: 4
+			max_steps:      4
+			max_depth:      depth_val
+		}) {
+			vc.destroy()
+			assert false
+		} else {
+			code := err.code()
+			errors.destroy_error(err)
+			assert code == err_invalid_limit
+		}
+	}
+}

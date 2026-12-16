@@ -938,3 +938,236 @@ fn test_parent_callback_observes_descendants_done_no_deadlock() {
 	p_cancel.close()
 	parent.destroy()
 }
+
+fn test_context_options_reject_allocation_overflow_and_gen_exhaustion() {
+	// Independent probes without subtracting header overhead: exact division must fail due to +31 overhead.
+	div_cbs := int(u64(max_int) / u64(sizeof(CallbackSlot)))
+	div_ch := int(u64(max_int) / u64(sizeof(&ContextState)))
+	mut bg := background()
+
+	bad_opts := [
+		ContextOptions{
+			max_callbacks: max_int
+			max_children:  1
+		},
+		ContextOptions{
+			max_callbacks: 1
+			max_children:  max_int
+		},
+		ContextOptions{
+			max_callbacks: div_cbs
+			max_children:  1
+		},
+		ContextOptions{
+			max_callbacks: 1
+			max_children:  div_ch
+		},
+	]!
+	for opt in bad_opts {
+		if mut c, mut can := with_cancel(mut bg, opt) {
+			can.close()
+			c.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_invalid_options
+			unsafe { err.free() }
+		}
+	}
+
+	// Callback generation ceiling fails closed atomically without wrapping to 0 or mutating slots/ref_count.
+	mut ctx, mut cancel := with_cancel(mut bg, default_opts()) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	defer {
+		cancel.close()
+		ctx.destroy()
+	}
+	ctx.state.mtx.lock()
+	ctx.state.next_gen = max_u64
+	ref_before := ctx.state.ref_count
+	ctx.state.mtx.unlock()
+	mut probe := CallbackProbe{}
+	if mut reg := ctx.on_cancel(probe_cb, voidptr(&probe)) {
+		reg.close()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		unsafe { err.free() }
+	}
+	ctx.state.mtx.lock()
+	assert ctx.state.next_gen == max_u64
+	assert ctx.state.ref_count == ref_before
+	for i := 0; i < ctx.state.callbacks.len; i++ {
+		assert ctx.state.callbacks[i].state == .empty
+	}
+	ctx.state.mtx.unlock()
+}
+
+struct StressCbCounter {
+mut:
+	mtx             &sync.Mutex = unsafe { nil }
+	calls           int
+	ready           int
+	registered      int
+	limit_errs      int
+	unexpected_errs int
+}
+
+fn stress_cb(_ int, ud voidptr) {
+	if ud == unsafe { nil } {
+		return
+	}
+	mut c := unsafe { &StressCbCounter(ud) }
+	c.mtx.lock()
+	c.calls++
+	c.mtx.unlock()
+}
+
+struct RegRaceArg {
+mut:
+	ctx     Context
+	counter &StressCbCounter = unsafe { nil }
+	iters   int
+}
+
+fn reg_unregister_race_worker(ud voidptr) {
+	mut arg := unsafe { &RegRaceArg(ud) }
+	arg.counter.mtx.lock()
+	arg.counter.ready++
+	arg.counter.mtx.unlock()
+	for _ in 0 .. arg.iters {
+		mut reg := arg.ctx.on_cancel(stress_cb, voidptr(arg.counter)) or {
+			code := errors.code_of(err)
+			unsafe { err.free() }
+			arg.counter.mtx.lock()
+			if code == err_limit_exceeded {
+				arg.counter.limit_errs++
+			} else {
+				arg.counter.unexpected_errs++
+			}
+			arg.counter.mtx.unlock()
+			continue
+		}
+		arg.counter.mtx.lock()
+		arg.counter.registered++
+		arg.counter.mtx.unlock()
+		reg.close()
+	}
+}
+
+fn run_grow_pending_callbacks_check(mut root Context, mut r_cancel Cancel, counter &StressCbCounter) {
+	mut regs := []CancellationRegistration{cap: 36}
+	for _ in 0 .. 36 {
+		r := root.on_cancel(stress_cb, voidptr(counter)) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		regs << r
+	}
+	r_cancel.cancel()
+	counter.mtx.lock()
+	fired := counter.calls
+	counter.mtx.unlock()
+	assert fired == 36
+	for i := 0; i < regs.len; i++ {
+		regs[i].close()
+	}
+	unsafe { regs.free() }
+}
+
+fn test_transition_done_grows_pending_callbacks_and_concurrent_reg_race() {
+	// Exercise grow_pending_callbacks (> 16 callbacks across tree) with 0 leaks.
+	mut bg := background()
+	mut root, mut r_cancel := with_cancel(mut bg, ContextOptions{
+		max_callbacks: 40
+		max_children:  8
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut counter := &StressCbCounter{
+		mtx: sync.new_mutex()
+	}
+	run_grow_pending_callbacks_check(mut root, mut r_cancel, counter)
+	r_cancel.close()
+	root.destroy()
+
+	// Reset callback counter before concurrent registration/cancel race rounds.
+	counter.mtx.lock()
+	counter.calls = 0
+	counter.mtx.unlock()
+
+	// Concurrent on_cancel + reg.close() racing against parent cancel() across 20 rounds (TSan stress).
+	for _ in 0 .. 20 {
+		counter.mtx.lock()
+		counter.ready = 0
+		reg_start := counter.registered
+		counter.mtx.unlock()
+
+		mut p, mut p_cancel := with_cancel(mut bg, ContextOptions{
+			max_callbacks: 8
+			max_children:  4
+		}) or {
+			unsafe { err.free() }
+			assert false
+			return
+		}
+		mut c, mut c_cancel := with_cancel(mut p, ContextOptions{
+			max_callbacks: 8
+			max_children:  4
+		}) or {
+			unsafe { err.free() }
+			p_cancel.close()
+			p.destroy()
+			assert false
+			return
+		}
+		mut arg1 := &RegRaceArg{
+			ctx:     c
+			counter: counter
+			iters:   40
+		}
+		mut arg2 := &RegRaceArg{
+			ctx:     c
+			counter: counter
+			iters:   40
+		}
+		t1 := spawn reg_unregister_race_worker(voidptr(arg1))
+		t2 := spawn reg_unregister_race_worker(voidptr(arg2))
+		// Wait until both workers are active and at least one registration ran before canceling.
+		for {
+			counter.mtx.lock()
+			rdy := counter.ready >= 2 && counter.registered > reg_start
+			counter.mtx.unlock()
+			if rdy {
+				break
+			}
+			time.sleep(50 * time.microsecond)
+		}
+		p_cancel.cancel()
+		t1.wait()
+		t2.wait()
+		assert c.is_done()
+		assert c.cause_code() == err_canceled
+		unsafe {
+			free(arg1)
+			free(arg2)
+		}
+		c_cancel.close()
+		c.destroy()
+		p_cancel.close()
+		p.destroy()
+	}
+	counter.mtx.lock()
+	assert counter.unexpected_errs == 0
+	assert counter.registered >= 20
+	assert counter.calls <= counter.registered
+	counter.mtx.unlock()
+	counter.mtx.destroy()
+	unsafe { free(counter.mtx) }
+	unsafe { free(counter) }
+}

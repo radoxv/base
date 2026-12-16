@@ -454,3 +454,84 @@ fn test_format_safe_free_and_destroy_fields() {
 
 	assert format_safe(none) == ''
 }
+
+fn test_format_safe_min_int_exact() {
+	want := if sizeof(int) == 8 { '[-9223372036854775808] min' } else { '[-2147483648] min' }
+	e := new_literal(min_int, .internal, 'min')
+	defer {
+		destroy_error(e)
+	}
+	s := format_safe(e)
+	defer {
+		free_owned_str(s)
+	}
+	assert s == want
+
+	plain := error_with_code('min', min_int)
+	defer {
+		destroy_error(plain)
+	}
+	s_plain := format_safe(plain)
+	defer {
+		free_owned_str(s_plain)
+	}
+	assert s_plain == want
+}
+
+fn test_cause_chain_exact_max_depth_64_parity() {
+	mut cur := new_categorized(2005, .timeout, 'root-at-64')
+	for _ in 0 .. max_cause_depth {
+		cur = wrap_with_code(cur, 2011, .internal, 'layer')
+	}
+	defer {
+		destroy_error(cur)
+	}
+	rc := root_cause(cur)
+	assert code_of(rc) == 2005
+	assert category_of(rc) == .timeout
+	assert has_code(cur, 2005)
+	assert has_category(cur, .timeout)
+}
+
+fn test_destroy_error_payload_is_idempotent() {
+	mut fields := []Field{cap: 1}
+	fields << field('k', 'v')
+	inner := new(2002, 'inner owned')
+	outer := wrap_with_code(inner, 2011, .internal, 'outer owned')
+	destroy_error_payload(outer)
+	assert outer.msg() == ''
+	assert cause_of(outer) == none
+	destroy_error_payload(outer)
+	destroy_error(outer)
+
+	with_f := with_fields(2001, .invalid_input, 'with fields', fields)
+	destroy_fields(mut fields)
+	destroy_error_payload(with_f)
+	assert with_f.msg() == ''
+	assert field_count_of(with_f) == 0
+	destroy_error_payload(with_f)
+	destroy_error(with_f)
+}
+
+fn test_new_group_rejects_allocation_overflow() {
+	// Independent probe without subtracting header overhead: exact division must fail due to +31 overhead.
+	div_items := int(u64(max_int) / u64(sizeof(IError)))
+	mut bad_caps := []int{cap: 3}
+	bad_caps << max_int
+	bad_caps << div_items
+	if sizeof(int) == 8 {
+		bad_caps << int(u64(1) << 60)
+	}
+	defer {
+		unsafe { bad_caps.free() }
+	}
+	for bad in bad_caps {
+		if mut g := new_group(bad) {
+			g.destroy()
+			assert false, 'expected new_group overflow rejection'
+		} else {
+			assert code_of(err) == Code.invalid_input.int()
+			destroy_error(err)
+		}
+	}
+}

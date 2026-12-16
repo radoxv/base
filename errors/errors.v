@@ -233,11 +233,12 @@ pub struct StructuredError {
 	Error
 	err_code     int
 	err_category Code
-	err_msg      string
-	owns_msg     bool
-	err_fields   []Field
-	has_cause    bool
-	cause_err    IError = none
+mut:
+	err_msg    string
+	owns_msg   bool
+	err_fields []Field
+	has_cause  bool
+	cause_err  IError = none
 }
 
 // code returns the stable numeric error code (IError contract).
@@ -277,43 +278,47 @@ pub fn (e StructuredError) cause() ?IError {
 }
 
 fn int_decimal_len(val int) int {
-	mut n := i64(val)
-	if n == 0 {
+	if val == 0 {
 		return 1
 	}
 	mut len := 0
-	if n < 0 {
+	mut mag := u64(0)
+	if val < 0 {
 		len = 1
-		n = -n
+		mag = u64(-(i64(val) + 1)) + u64(1)
+	} else {
+		mag = u64(val)
 	}
-	for n > 0 {
+	for mag > 0 {
 		len++
-		n /= 10
+		mag /= 10
 	}
 	return len
 }
 
 fn write_int_to_buf(buf &u8, offset int, val int) int {
-	mut n := i64(val)
 	mut pos := offset
-	if n == 0 {
+	if val == 0 {
 		unsafe {
 			buf[pos] = `0`
 		}
 		return pos + 1
 	}
-	if n < 0 {
+	mut mag := u64(0)
+	if val < 0 {
 		unsafe {
 			buf[pos] = `-`
 		}
 		pos++
-		n = -n
+		mag = u64(-(i64(val) + 1)) + u64(1)
+	} else {
+		mag = u64(val)
 	}
 	mut tmp := [20]u8{}
 	mut idx := 0
-	for n > 0 {
-		tmp[idx] = u8(`0` + (n % 10))
-		n /= 10
+	for mag > 0 {
+		tmp[idx] = u8(`0` + (mag % 10))
+		mag /= 10
 		idx++
 	}
 	for idx > 0 {
@@ -521,7 +526,7 @@ pub fn has_code(err IError, code int) bool {
 		return false
 	}
 	mut cur := err
-	for _ in 0 .. max_cause_depth {
+	for _ in 0 .. max_cause_depth + 1 {
 		if code_of(cur) == code {
 			return true
 		}
@@ -537,7 +542,7 @@ pub fn has_category(err IError, category Code) bool {
 		return false
 	}
 	mut cur := err
-	for _ in 0 .. max_cause_depth {
+	for _ in 0 .. max_cause_depth + 1 {
 		if category_of(cur) == category {
 			return true
 		}
@@ -596,28 +601,34 @@ pub fn format_safe(err IError) string {
 }
 
 // destroy_error_payload releases owned internal buffers (message, fields, and full wrapped
-// cause chain) of a StructuredError while leaving the outer IError box intact so callers
-// inside an `or {}` block can follow it with `unsafe { err.free() }` cleanly under vlint VL006.
+// cause chain) of a StructuredError idempotently while leaving the outer IError box intact
+// so callers inside an `or {}` block can follow it with `unsafe { err.free() }` cleanly under vlint VL006.
 // Safe no-op on none, error_sentinel, or non-StructuredError.
 pub fn destroy_error_payload(err IError) {
 	if err is none || err == error_sentinel {
 		return
 	}
-	if err is StructuredError {
-		has_next := err.has_cause
-		next := err.cause_err
-		if err.owns_msg && err.err_msg.len > 0 {
-			msg := err.err_msg
+	mut e := err
+	if mut e is StructuredError {
+		has_next := e.has_cause
+		next := e.cause_err
+		if e.owns_msg && e.err_msg.len > 0 {
+			msg := e.err_msg
 			unsafe { msg.free() }
 		}
-		for i in 0 .. err.err_fields.len {
-			mut f := err.err_fields[i]
+		for i in 0 .. e.err_fields.len {
+			mut f := e.err_fields[i]
 			f.destroy()
 		}
-		if err.err_fields.cap > 0 {
-			fields := err.err_fields
+		if e.err_fields.cap > 0 {
+			fields := e.err_fields
 			unsafe { fields.free() }
 		}
+		e.err_msg = ''
+		e.owns_msg = false
+		e.err_fields = []Field{}
+		e.has_cause = false
+		e.cause_err = none
 		if has_next {
 			destroy_error(next)
 		}
@@ -671,10 +682,15 @@ mut:
 }
 
 // new_group creates an ErrorGroup with an explicit positive capacity limit.
-// Rejects max_errors <= 0 with Code.invalid_input (no hidden default).
+// Rejects max_errors <= 0 or allocation-overflowing values with Code.invalid_input (no hidden default).
 pub fn new_group(max_errors int) !ErrorGroup {
 	if max_errors <= 0 {
 		return new_literal(Code.invalid_input.int(), .invalid_input, 'max_errors must be positive')
+	}
+	// Guard V managed-array byte-size calculation (cap * sizeof(IError) + 31 <= max_int).
+	max_items := (u64(max_int) - u64(31)) / u64(sizeof(IError))
+	if u64(max_errors) > max_items {
+		return new_literal(Code.invalid_input.int(), .invalid_input, 'max_errors exceeds allocation limit')
 	}
 	return ErrorGroup{
 		max_errors:  max_errors

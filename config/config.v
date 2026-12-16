@@ -318,6 +318,56 @@ fn has_control_bytes(s string) bool {
 	return false
 }
 
+const config_array_header_overhead = u64(31)
+
+fn max_entry_slice_cap() int {
+	return int((u64(max_int) - config_array_header_overhead) / u64(sizeof(Entry)))
+}
+
+fn initial_merged_cap(max_entries int, schema_fields_len int) int {
+	max_alloc := max_entry_slice_cap()
+	eff_limit := if max_entries < max_alloc { max_entries } else { max_alloc }
+	hint := if schema_fields_len > 16 { schema_fields_len } else { 16 }
+	capped_hint := if hint < 1024 { hint } else { 1024 }
+	return if eff_limit < capped_hint { eff_limit } else { capped_hint }
+}
+
+fn append_entry_bounded(mut items []Entry, entry Entry, max_entries int) ! {
+	max_alloc := max_entry_slice_cap()
+	eff_limit := if max_entries < max_alloc { max_entries } else { max_alloc }
+	if items.len >= eff_limit {
+		mut e := entry
+		e.destroy()
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'entry count exceeds limit')
+	}
+	if items.len == items.cap {
+		mut next_cap := if items.cap == 0 {
+			if eff_limit < 16 { eff_limit } else { 16 }
+		} else if items.cap > eff_limit / 2 {
+			eff_limit
+		} else {
+			items.cap * 2
+		}
+		if next_cap <= items.len {
+			mut e := entry
+			e.destroy()
+			return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'entry count exceeds limit')
+		}
+		mut next := []Entry{cap: next_cap}
+		for i := 0; i < items.len; i++ {
+			next << items[i]
+		}
+		unsafe {
+			if items.cap > 0 {
+				// Shallow move of Entry structs: release only the superseded backing slice, not Entry strings.
+				items.free()
+			}
+			items = next
+		}
+	}
+	items << entry
+}
+
 fn destroy_entries(mut items []Entry) {
 	for i in 0 .. items.len {
 		mut e := items[i]

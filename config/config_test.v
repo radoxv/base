@@ -2162,3 +2162,285 @@ fn test_diff_snapshots_mixed_types_redaction_and_lifecycle() {
 	cloned.destroy()
 	cloned.destroy()
 }
+
+fn test_file_source_and_load_options_resource_limit_bounds() {
+	path := make_test_temp_path('limit_bounds')
+	defer {
+		os.rm(path) or { unsafe { err.free() } }
+		unsafe { path.free() }
+	}
+	write_test_file(path, 'port = 8080\n')
+
+	// Exact max_bytes boundary: max_int - 31 (and max_int - 1) fail closed cleanly; max_int - 32 succeeds lazily.
+	for bad_mb in [max_int - 1, max_int - 31]! {
+		if mut raw := (FileSource{
+			path:        path
+			max_bytes:   bad_mb
+			max_entries: 8
+		}).read_all()
+		{
+			raw.destroy()
+			assert false
+		} else {
+			assert err.code() == err_invalid_schema
+			errors.destroy_error(err)
+		}
+	}
+
+	// Exact upper ceiling (max_int - 32) on a tiny file reads cleanly without eager multi-GiB allocation.
+	mut small_raw := (FileSource{
+		path:        path
+		max_bytes:   max_int - 32
+		max_entries: max_int
+	}).read_all()!
+	assert small_raw.len() == 1
+	small_raw.destroy()
+
+	// Multi-chunk file (> 10 KiB across multiple 4 KiB buffer doublings) parses cleanly and enforces exact max_bytes.
+	mut big_buf := []u8{cap: 16_000}
+	defer {
+		unsafe { big_buf.free() }
+	}
+	for i in 0 .. 500 {
+		k := alloc_test_key('k_', i)
+		for b in 0 .. k.len {
+			big_buf << k[b]
+		}
+		unsafe { k.free() }
+		v_part := ' = 123456789012345678\n'
+		for b in 0 .. v_part.len {
+			big_buf << v_part[b]
+		}
+	}
+	big_str := unsafe { tos(big_buf.data, big_buf.len) }
+	write_test_file(path, big_str)
+
+	mut big_raw := (FileSource{
+		path:        path
+		max_bytes:   big_buf.len
+		max_entries: 500
+	}).read_all()!
+	assert big_raw.len() == 500
+	big_raw.destroy()
+
+	if mut over_raw := (FileSource{
+		path:        path
+		max_bytes:   big_buf.len - 1
+		max_entries: 500
+	}).read_all()
+	{
+		over_raw.destroy()
+		assert false
+	} else {
+		assert err.code() == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// LoadOptions with huge max_entries (max_int and u64-wrap threshold) succeeds on small configs without overflow.
+	s_mem := [
+		SourceSpec(MemorySource{
+			source_name: 'm'
+			pairs:       [
+				EntryView{
+					key:       'a'
+					raw_value: '1'
+				},
+				EntryView{
+					key:       'b'
+					raw_value: '2'
+				},
+			]
+		}),
+	]
+	sch := Schema{
+		fields:         [
+			int_field('a', true),
+			int_field('b', true),
+		]
+		max_violations: 4
+	}
+	defer {
+		unsafe {
+			sch.fields.free()
+			for sp in s_mem {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			s_mem.free()
+		}
+	}
+	mut snap1 := load_snapshot(s_mem, sch, LoadOptions{ max_entries: max_int })!
+	assert snap1.get_int('a')! == 1 && snap1.get_int('b')! == 2
+	snap1.destroy()
+
+	if sizeof(int) == 8 {
+		wrap_entries := int((max_u64 / u64(sizeof(Entry))) + u64(1))
+		mut snap2 := load_snapshot(s_mem, sch, LoadOptions{ max_entries: wrap_entries })!
+		assert snap2.get_int('a')! == 1 && snap2.get_int('b')! == 2
+		snap2.destroy()
+	}
+
+	// Verify load_from_sources and open_watcher accept generous max_entries without eager overflow.
+	mem_custom := &MemorySource{
+		source_name: 'm'
+		pairs:       [
+			EntryView{
+				key:       'a'
+				raw_value: '1'
+			},
+			EntryView{
+				key:       'b'
+				raw_value: '2'
+			},
+		]
+	}
+	iface_srcs := [Source(mem_custom)]
+	mut snap_if := load_from_sources(iface_srcs, sch, LoadOptions{ max_entries: max_int })!
+	assert snap_if.get_int('a')! == 1 && snap_if.get_int('b')! == 2
+	snap_if.destroy()
+	unsafe {
+		iface_srcs.free()
+		mem_custom.pairs.free()
+		free(mem_custom)
+	}
+
+	mut w_huge := open_watcher(s_mem, sch, LoadOptions{ max_entries: max_int })!
+	mut ws := w_huge.snapshot()!
+	assert ws.get_int('a')! == 1 && ws.get_int('b')! == 2
+	ws.destroy()
+	w_huge.destroy()
+
+	// Exercise merged []Entry dynamic growth (initial cap 16 -> 32 -> 64) on both success and unknown-key error paths.
+	n_grow := 40
+	mut g_keys := []string{cap: n_grow}
+	mut g_pairs := []EntryView{cap: n_grow}
+	defer {
+		for i in 0 .. g_keys.len {
+			unsafe { g_keys[i].free() }
+		}
+		unsafe {
+			(&array(&g_keys)).free()
+			g_pairs.free()
+		}
+	}
+	for i in 0 .. n_grow {
+		k := alloc_test_key('mg_', i)
+		g_keys << k
+		g_pairs << EntryView{
+			key:       k
+			raw_value: 'v'
+			origin:    'm'
+		}
+	}
+	g_srcs := [
+		SourceSpec(MemorySource{
+			source_name: 'm'
+			pairs:       g_pairs
+		}),
+	]
+	defer {
+		unsafe { g_srcs.free() }
+	}
+	mut grown_snap := load_snapshot(g_srcs, Schema{ allow_unknown: true, max_violations: 4 },
+		LoadOptions{ max_entries: 64 })!
+	assert grown_snap.len() == n_grow
+	assert grown_snap.get_string('mg_39')! == 'v'
+	grown_snap.destroy()
+
+	if mut bad_grown := load_snapshot(g_srcs, Schema{ allow_unknown: false, max_violations: 4 },
+		LoadOptions{ max_entries: 64 })
+	{
+		bad_grown.destroy()
+		assert false
+	} else {
+		assert err.code() == err_unknown_key
+		errors.destroy_error(err)
+	}
+}
+
+fn test_diff_snapshots_and_format_embedded_nul_binary_safe() {
+	sch := Schema{
+		fields:         [
+			string_field('blob', true, false),
+			secret_string_field('sec_blob', true),
+		]
+		max_violations: 4
+	}
+	s_a := [
+		SourceSpec(MemorySource{
+			source_name: 'a'
+			pairs:       [
+				EntryView{
+					key:       'blob'
+					raw_value: 'ab\x00cd'
+				},
+				EntryView{
+					key:       'sec_blob'
+					raw_value: 'raw\x00secret1'
+				},
+			]
+		}),
+	]
+	s_b := [
+		SourceSpec(MemorySource{
+			source_name: 'b'
+			pairs:       [
+				EntryView{
+					key:       'blob'
+					raw_value: 'ab\x00ef'
+				},
+				EntryView{
+					key:       'sec_blob'
+					raw_value: 'raw\x00secret2'
+				},
+			]
+		}),
+	]
+	mut sa := load_snapshot(s_a, sch, LoadOptions{ max_entries: 8 })!
+	mut sb := load_snapshot(s_b, sch, LoadOptions{ max_entries: 8 })!
+	defer {
+		sa.destroy()
+		sb.destroy()
+		unsafe {
+			sch.fields.free()
+			for sp in s_a {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			for sp in s_b {
+				if sp is MemorySource {
+					sp.pairs.free()
+				}
+			}
+			s_a.free()
+			s_b.free()
+		}
+	}
+	assert !sa.equals_values(sb)
+	mut diff := diff_snapshots(&sa, &sb, DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           8
+	})!
+	defer {
+		diff.destroy()
+	}
+	assert diff.len() == 2
+	ev_blob := diff.find('blob') or {
+		assert false
+		return
+	}
+	assert ev_blob.old_value == 'ab\x00cd'
+	assert ev_blob.new_value == 'ab\x00ef'
+	ev_sec := diff.find('sec_blob') or {
+		assert false
+		return
+	}
+	assert ev_sec.sensitive
+	assert ev_sec.old_value == '[MASKED]'
+	assert ev_sec.new_value == '[MASKED]'
+	raw_arena := unsafe { tos(diff.buf.data, diff.buf_used) }
+	assert !raw_arena.contains('secret1')
+	assert !raw_arena.contains('secret2')
+}

@@ -252,8 +252,16 @@ pub:
 	profile           ExecutionProfile
 }
 
+fn validate_sample_count(count int) ! {
+	// Guard V managed-array byte-size calculation (cap * sizeof(TimingSample) + 31 <= max_int).
+	max_samples := (u64(max_int) - u64(31)) / u64(sizeof(TimingSample))
+	if count <= 0 || u64(count) > max_samples {
+		return errors.new_literal(err_overflow, .invalid_input, 'sample count exceeds allocation limit')
+	}
+}
+
 // validate verifies iterations > 0, warmup_iterations >= 0, checked iteration sum,
-// deadline_budget > 0, and valid profile.
+// allocation bounds, deadline_budget > 0, and valid profile.
 pub fn (o MeasureOptions) validate() ! {
 	o.profile.validate()!
 	if o.iterations <= 0 || o.warmup_iterations < 0 || i64(o.deadline_budget) <= 0 {
@@ -262,6 +270,7 @@ pub fn (o MeasureOptions) validate() ! {
 	if o.iterations > max_int - o.warmup_iterations {
 		return errors.new_literal(err_overflow, .invalid_input, 'iteration count overflow')
 	}
+	validate_sample_count(o.iterations)!
 }
 
 // TimingSample records one observed iteration's elapsed monotonic duration and deadline outcome.
@@ -421,6 +430,7 @@ pub fn summarize_samples(profile ExecutionProfile, domain ClockDomain, budget_ns
 	if durations_ns.len == 0 {
 		return errors.new_literal(err_empty_samples, .invalid_input, 'empty samples')
 	}
+	validate_sample_count(durations_ns.len)!
 
 	mut samples := []TimingSample{cap: durations_ns.len}
 	mut sorted := []u64{cap: durations_ns.len}

@@ -964,3 +964,199 @@ fn test_budget_concurrent_deep_hierarchy_and_outliving_leases() {
 		free(leaf)
 	}
 }
+
+fn check_finite_budget_near_max_u64(mut b Budget) {
+	mut l := b.acquire(10) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	if _ := b.acquire(max_u64) {
+		l.close()
+		assert false
+		return
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		unsafe { err.free() }
+	}
+	_, ok := b.try_acquire(max_u64) or {
+		unsafe { err.free() }
+		l.close()
+		assert false
+		return
+	}
+	assert !ok
+	assert b.used() == 10
+	l.close()
+}
+
+fn check_unlimited_budget_u64_overflow(mut ub Budget) {
+	mut ul := ub.acquire(max_u64 - 5) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	if _ := ub.acquire(6) {
+		ul.close()
+		assert false
+		return
+	} else {
+		assert errors.code_of(err) == err_overflow
+		unsafe { err.free() }
+	}
+	assert ub.used() == max_u64 - 5
+	ul.close()
+}
+
+fn test_finite_quota_and_budget_near_max_u64_consistency() {
+	// Finite Quota: requesting amount > remaining returns false consistently even when used + amount > max_u64.
+	q_val := new_quota(finite_limit(100)) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut q := alloc_quota(q_val)
+	ok0 := q.try_acquire(max_u64) or {
+		unsafe { err.free() }
+		unsafe { free(q) }
+		assert false
+		return
+	}
+	assert !ok0
+	ok1 := q.try_acquire(10) or {
+		unsafe { err.free() }
+		unsafe { free(q) }
+		assert false
+		return
+	}
+	assert ok1
+	ok2 := q.try_acquire(max_u64) or {
+		unsafe { err.free() }
+		unsafe { free(q) }
+		assert false
+		return
+	}
+	assert !ok2
+	assert q.used() == 10
+	unsafe { free(q) }
+
+	// Finite Budget: requesting max_u64 with used > 0 fails with err_limit_exceeded / false, not err_overflow.
+	b_val := new_budget(BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(50)
+			hard: finite_limit(100)
+		}
+		max_active_leases: 4
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut b := alloc_budget(b_val)
+	check_finite_budget_near_max_u64(mut b)
+	b.destroy()
+	unsafe { free(b) }
+
+	// Unlimited Budget still rejects u64 counter wrap with err_overflow atomically.
+	ub_val := new_budget(BudgetOptions{
+		limits:            Limits{
+			soft: unlimited_limit()
+			hard: unlimited_limit()
+		}
+		max_active_leases: 4
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut ub := alloc_budget(ub_val)
+	check_unlimited_budget_u64_overflow(mut ub)
+	ub.destroy()
+	unsafe { free(ub) }
+}
+
+struct ChildRaceStats {
+mut:
+	acquired        u64
+	closed_errs     u64
+	unexpected_errs u64
+}
+
+fn child_spawn_and_acquire_worker(parent_in &Budget, stats_in &ChildRaceStats, iters int) {
+	mut parent := unsafe { parent_in }
+	mut stats := unsafe { stats_in }
+	opts := BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(20)
+			hard: finite_limit(50)
+		}
+		max_active_leases: 4
+	}
+	for _ in 0 .. iters {
+		mut ch := new_child_budget(mut parent, opts) or {
+			code := errors.code_of(err)
+			unsafe { err.free() }
+			if code == err_closed {
+				stdatomic.fetch_add_u64(&stats.closed_errs, 1)
+			} else {
+				stdatomic.fetch_add_u64(&stats.unexpected_errs, 1)
+			}
+			return
+		}
+		mut l, ok := ch.try_acquire(10) or {
+			code := errors.code_of(err)
+			unsafe { err.free() }
+			ch.destroy()
+			if code == err_closed {
+				stdatomic.fetch_add_u64(&stats.closed_errs, 1)
+			} else {
+				stdatomic.fetch_add_u64(&stats.unexpected_errs, 1)
+			}
+			return
+		}
+		ch.destroy()
+		if ok {
+			stdatomic.fetch_add_u64(&stats.acquired, 1)
+			assert l.is_active()
+			l.close()
+			assert !l.is_active()
+		}
+	}
+}
+
+fn test_budget_concurrent_child_creation_close_and_lease_teardown() {
+	mut root := new_budget(BudgetOptions{
+		limits:            Limits{
+			soft: finite_limit(80)
+			hard: finite_limit(100)
+		}
+		max_active_leases: 16
+	}) or {
+		unsafe { err.free() }
+		assert false
+		return
+	}
+	mut root_ptr := alloc_budget(root)
+	mut stats := unsafe { &ChildRaceStats(vcalloc(int(sizeof(ChildRaceStats)))) }
+	assert stats != unsafe { nil }
+	mut threads := []thread{cap: 4}
+	for _ in 0 .. 4 {
+		threads << spawn child_spawn_and_acquire_worker(root_ptr, stats, 100_000)
+	}
+	// Wait until workers have actively acquired leases before closing parent mid-flight.
+	for stdatomic.load_u64(&stats.acquired) < u64(4) {
+	}
+	root_ptr.close()
+	for t in threads {
+		t.wait()
+	}
+	unsafe { threads.free() }
+	assert stdatomic.load_u64(&stats.unexpected_errs) == 0
+	assert stdatomic.load_u64(&stats.acquired) >= u64(4)
+	assert stdatomic.load_u64(&stats.closed_errs) >= u64(1)
+	unsafe { free(stats) }
+	assert root_ptr.used() == 0
+	assert root_ptr.active_leases() == 0
+	root_ptr.destroy()
+	unsafe { free(root_ptr) }
+}
