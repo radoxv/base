@@ -2,6 +2,10 @@
 
 User-visible changes, newest release first.
 
+## [Unreleased]
+
+- **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
+
 ## 0.3.1
 - Guard managed-array byte-size allocation bounds (`cap * sizeof(T) + 31 <= max_int`) across `base.errors` (`new_group`), `base.validate` (`new_report`, `check`, `check_all`, `ValidationLimits.validate`), `base.context` (`ContextOptions.validate`), `base.realtime` (`MeasureOptions.validate`, `summarize_samples`), and `base.types` (`NonEmptyArray`), preventing `u64` wrap-around heap overflows and negative-size allocation panics.
 - Switch `base.config` `FileSource` reading to a bounded incremental buffer (with checked `max_bytes <= max_int - 32`) and switch `FileSource` / `load_snapshot` / `load_from_sources` / `Watcher` entry slices to bounded dynamic growth, eliminating eager upfront allocations and `[]Entry` capacity overflows on large `max_bytes` / `max_entries` ceilings.
