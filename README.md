@@ -111,6 +111,7 @@ Root module `base.v` (`import base`) exposes `base.version` alongside eight subm
 
 | Module | Import | Summary |
 | :--- | :--- | :--- |
+| [`base`](docs/modules/base.md) | `import base` | Root package metadata and `version` constant matching `v.mod` |
 | [`types`](docs/modules/types.md) | `import base.types` | Domain value types (`TypedId[T]`, `PositiveInt`, `NonEmptyString`, `NonEmptyArray[T]`, `Range[T]`, `Bounded[T]`, `Validated[T]`) |
 | [`errors`](docs/modules/errors.md) | `import base.errors` | Structured `IError`, semantic `Code` categories, secret redaction (`Field`, `RedactionPolicy`), causal `wrap`, bounded `ErrorGroup`, `format_safe` |
 | [`validate`](docs/modules/validate.md) | `import base.validate` | Boundary `Violation`/`ViolationView`, bounded `Report`, `Rule[T]`, metered `ValidationContext`, `run_with_context`, `CrossFieldRule[T]` |
