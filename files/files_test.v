@@ -3,104 +3,141 @@ module files
 import base.errors
 import os
 
-fn C.mkdir(&char, u32) i32
-fn C.rmdir(&char) i32
-fn C.symlink(&char, &char) i32
-fn C.link(&char, &char) i32
-fn C.access(&char, i32) i32
+$if !windows {
+	fn C.mkdir(&char, u32) i32
+	fn C.rmdir(&char) i32
+	fn C.symlink(&char, &char) i32
+	fn C.link(&char, &char) i32
+	fn C.access(&char, i32) i32
 
-$if darwin {
-	fn C.mkfifo(&char, u16) i32
-} $else {
-	fn C.mkfifo(&char, u32) i32
+	$if darwin {
+		fn C.mkfifo(&char, u16) i32
+	} $else {
+		fn C.mkfifo(&char, u32) i32
+	}
 }
 
 fn make_fifo_raw(path string) ! {
-	c := dup_c_path(path)!
-	defer {
-		unsafe { free(c) }
-	}
-	$if darwin {
-		if C.mkfifo(c, u16(0o600)) != 0 {
-			return errors.new_literal(err_io_failed, .unavailable, 'mkfifo failed')
+	$if !windows {
+		c := dup_c_path(path)!
+		defer {
+			unsafe { free(c) }
+		}
+		$if darwin {
+			if C.mkfifo(c, u16(0o600)) != 0 {
+				return errors.new_literal(err_io_failed, .unavailable, 'mkfifo failed')
+			}
+		} $else {
+			if C.mkfifo(c, u32(0o600)) != 0 {
+				return errors.new_literal(err_io_failed, .unavailable, 'mkfifo failed')
+			}
 		}
 	} $else {
-		if C.mkfifo(c, u32(0o600)) != 0 {
-			return errors.new_literal(err_io_failed, .unavailable, 'mkfifo failed')
-		}
+		_ = path
+		return errors.new_literal(err_unsupported_os, .unsupported, 'mkfifo unavailable on Windows')
 	}
 }
 
 fn remove_file_quiet(path string) {
-	c := dup_c_path(path) or {
-		errors.destroy_error(err)
-		return
+	$if !windows {
+		c := dup_c_path(path) or {
+			errors.destroy_error(err)
+			return
+		}
+		C.unlink(c)
+		unsafe { free(c) }
+	} $else {
+		_ = path
 	}
-	C.unlink(c)
-	unsafe { free(c) }
 }
 
 fn remove_dir_quiet(path string) {
-	c := dup_c_path(path) or {
-		errors.destroy_error(err)
-		return
+	$if !windows {
+		c := dup_c_path(path) or {
+			errors.destroy_error(err)
+			return
+		}
+		C.rmdir(c)
+		unsafe { free(c) }
+	} $else {
+		_ = path
 	}
-	C.rmdir(c)
-	unsafe { free(c) }
 }
 
 fn path_exists_raw(path string) bool {
-	c := dup_c_path(path) or {
-		errors.destroy_error(err)
+	$if !windows {
+		c := dup_c_path(path) or {
+			errors.destroy_error(err)
+			return false
+		}
+		rc := C.access(c, i32(0))
+		unsafe { free(c) }
+		return rc == 0
+	} $else {
+		_ = path
 		return false
 	}
-	rc := C.access(c, i32(0))
-	unsafe { free(c) }
-	return rc == 0
 }
 
 fn make_symlink_raw(target string, link_path string) ! {
-	c_target := dup_c_path(target)!
-	defer {
-		unsafe { free(c_target) }
-	}
-	c_link := dup_c_path(link_path)!
-	defer {
-		unsafe { free(c_link) }
-	}
-	if C.symlink(c_target, c_link) != 0 {
-		return errors.new_literal(err_io_failed, .unavailable, 'symlink failed')
+	$if !windows {
+		c_target := dup_c_path(target)!
+		defer {
+			unsafe { free(c_target) }
+		}
+		c_link := dup_c_path(link_path)!
+		defer {
+			unsafe { free(c_link) }
+		}
+		if C.symlink(c_target, c_link) != 0 {
+			return errors.new_literal(err_io_failed, .unavailable, 'symlink failed')
+		}
+	} $else {
+		_ = target
+		_ = link_path
+		return errors.new_literal(err_unsupported_os, .unsupported, 'symlink unavailable on Windows')
 	}
 }
 
 fn make_hardlink_raw(old_path string, new_path string) ! {
-	c_old := dup_c_path(old_path)!
-	defer {
-		unsafe { free(c_old) }
-	}
-	c_new := dup_c_path(new_path)!
-	defer {
-		unsafe { free(c_new) }
-	}
-	if C.link(c_old, c_new) != 0 {
-		return errors.new_literal(err_io_failed, .unavailable, 'hardlink failed')
+	$if !windows {
+		c_old := dup_c_path(old_path)!
+		defer {
+			unsafe { free(c_old) }
+		}
+		c_new := dup_c_path(new_path)!
+		defer {
+			unsafe { free(c_new) }
+		}
+		if C.link(c_old, c_new) != 0 {
+			return errors.new_literal(err_io_failed, .unavailable, 'hardlink failed')
+		}
+	} $else {
+		_ = old_path
+		_ = new_path
+		return errors.new_literal(err_unsupported_os, .unsupported, 'link unavailable on Windows')
 	}
 }
 
 fn make_temp_dir(tag string) !string {
-	tmp := os.temp_dir()
-	dir := '${tmp}${os.path_separator}base_files_${tag}_${os.getpid()}'
-	unsafe { tmp.free() }
-	c_dir := dup_c_path(dir)!
-	defer {
-		unsafe { free(c_dir) }
+	$if !windows {
+		tmp := os.temp_dir()
+		dir := '${tmp}${os.path_separator}base_files_${tag}_${os.getpid()}'
+		unsafe { tmp.free() }
+		c_dir := dup_c_path(dir)!
+		defer {
+			unsafe { free(c_dir) }
+		}
+		C.rmdir(c_dir)
+		if C.mkdir(c_dir, u32(0o700)) != 0 {
+			unsafe { dir.free() }
+			return errors.new_literal(err_io_failed, .unavailable, 'mkdir failed')
+		}
+		return dir
+	} $else {
+		_ = tag
+		return errors.new_literal(err_unsupported_os, .unsupported, 'POSIX temp dir helper unavailable on Windows')
 	}
-	C.rmdir(c_dir)
-	if C.mkdir(c_dir, u32(0o700)) != 0 {
-		unsafe { dir.free() }
-		return errors.new_literal(err_io_failed, .unavailable, 'mkdir failed')
-	}
-	return dir
 }
 
 fn cleanup_temp_dir(dir string) {
@@ -407,5 +444,54 @@ fn test_exclusive_lock_contention_and_idempotent_release() ! {
 	} else {
 		assert errors.code_of(err) == err_not_regular_file
 		errors.destroy_error(err)
+	}
+}
+
+fn test_windows_unsupported_fail_closed() {
+	$if windows {
+		tmp := os.temp_dir()
+		defer {
+			unsafe { tmp.free() }
+		}
+		path := '${tmp}${os.path_separator}base_files_win_probe.bin'
+		defer {
+			unsafe { path.free() }
+		}
+		lim := ReadLimits{
+			max_bytes: 16
+		}
+		if _ := read_regular(path, lim) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_unsupported_os
+			assert errors.category_of(err) == .unsupported
+			errors.destroy_error(err)
+		}
+		if mut rf := open_regular_readonly(path, lim) {
+			rf.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_unsupported_os
+			errors.destroy_error(err)
+		}
+		if _ := write_new_immutable(path, []u8{}, WriteOptions{}) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_unsupported_os
+			errors.destroy_error(err)
+		}
+		if _ := write_atomic_replace(path, []u8{}, WriteOptions{}) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_unsupported_os
+			errors.destroy_error(err)
+		}
+		if mut lk := acquire_exclusive_lock(path) {
+			lk.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_unsupported_os
+			errors.destroy_error(err)
+		}
 	}
 }
