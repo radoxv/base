@@ -37,5 +37,11 @@ Control flow must inspect `err.code()` or `errors.has_code(err, code)` — **nev
 | `wrap(cause, msg)`, `wrap_with_code(cause, code, category, msg)` | Preserves original cause (`cause_of(err)`, `root_cause(err)`, `has_code(err, code)`, `has_category(err, category)`). Bounded walk depth (`max_cause_depth = 64`). | **Ownership transfer:** adopts `StructuredError` or static-literal `MessageError`. Calling `errors.destroy_error(outer)` frees the full chain once. |
 | `ErrorGroup` · `new_group(max_errors int) !ErrorGroup` | Rejects `max_errors <= 0` with `Code.invalid_input`. `add(err IError) !` preserves insertion order; rejects uninitialized group or `none` (`Code.invalid_input`) and full group (`Code.limit_exceeded`, state unchanged). | On successful `add`, group owns `err`. On failed `add`, **caller retains ownership** of `err`. `code_at(i)` / `msg_at(i)` expose non-owning views. `destroy()` calls `destroy_error` on each stored error. |
 
+Use `destroy_owned_message_error(err)` only when the error producer transfers
+both the builtin `MessageError` box and its heap message. Do not infer this
+from the type or from the fact that the error comes from `os`; some `os` paths
+borrow the message. Use `destroy_error(err)` for a boxed error with a borrowed
+or literal message.
+
 ## Concurrency
 `StructuredError` is immutable once constructed (safe to read concurrently; single owner for `destroy_error`). `ErrorGroup` is single-owner and not thread-safe.

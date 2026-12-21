@@ -132,7 +132,7 @@ Root module `base.v` (`import base`) exposes `base.version` alongside eight subm
 Toolchain and analyzer pins live in [`.v-version`](.v-version),
 [`tools/v-commit`](tools/v-commit), [`vlint.toml`](vlint.toml) (policy schema v2),
 [`tools/drift/cli-version`](tools/drift/cli-version), and
-[`tools/drift/revision`](tools/drift/revision) (8 contracts / 80 cases, owner-approved before release).
+[`tools/drift/revision`](tools/drift/revision) (8 contracts / 81 cases, owner-approved before release).
 
 ```sh
 V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate

@@ -103,6 +103,10 @@ drift-check:
 	'$(DRIFT)' check .drift
 
 drift-gate: vmod-shim bridge-provenance
+	@mkdir -p .build
+	VMODULES='$(VMOD_ROOT)' '$(V)' -nocache -skip-running -gc none -cc gcc \
+		-cflags '-O0 -fsanitize=address,leak,undefined' \
+		-o .build/drift-errors-lsan errors/errors_test.v
 	@test -n '$(DRIFT)' || { echo 'drift not found in PATH' >&2; exit 2; }
 	@rm -rf .build/events .build/mut-events .build/resolved
 	@mkdir -p .build/resolved .build/events .build/mut-events

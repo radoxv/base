@@ -1,6 +1,7 @@
 module main
 
 import drift_v
+import os
 import base.errors
 import x.json2
 
@@ -18,6 +19,31 @@ fn decode_int_samples(any_val json2.Any) ![]int {
 	return out
 }
 
+fn owned_message_error_lsan(mut ctx drift_v.DriftContext) !int {
+	if !ctx.in_mutation {
+		for path in ['Makefile', 'errors/errors.v', 'errors/errors_test.v', '.build/drift-errors-lsan'] {
+			raw := os.read_bytes(path)!
+			defer {
+				unsafe { raw.free() }
+			}
+			ctx.record_input(path, drift_v.hash_fixture_bytes(raw))
+		}
+	}
+	args := ['env', 'ASAN_OPTIONS=detect_leaks=1:halt_on_error=1', 'LSAN_OPTIONS=exitcode=23',
+		'UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1', '.build/drift-errors-lsan']
+	result := os.exec(args)
+	defer {
+		unsafe {
+			(&array(&args)).free()
+			result.output.free()
+		}
+	}
+	if result.exit_code != 0 {
+		eprintln(result.output)
+	}
+	return result.exit_code
+}
+
 fn run_errors_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	mut ok := true
@@ -32,6 +58,9 @@ fn run_errors_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	mut items_out := []json2.Any{}
 
 	match op {
+		'owned_message_error_lsan' {
+			int_out = owned_message_error_lsan(mut ctx)!
+		}
 		'invalid' {
 			input := ctx.when_str(case_id, 'input')!
 			text_arg := ctx.when_str(case_id, 'text_arg')!
@@ -199,6 +228,7 @@ fn test_base_errors_contract() ! {
 		'group-rejects-non-positive-limit',
 		'group-overflow-preserves-state-and-order',
 		'format-safe-handles-structured-and-plain-errors',
+		'owned-message-error-teardown-passes-lsan',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'base-errors'

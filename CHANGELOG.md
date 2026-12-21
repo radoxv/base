@@ -4,6 +4,10 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- **DRIFT:** Bind owned message error teardown to an actual leak-sanitized test binary in the DRIFT gate.
+
+- **`base.errors`:** add `destroy_owned_message_error` to release a builtin error box and its exclusively owned message under `-gc none`.
+
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
 
 ## 0.3.1

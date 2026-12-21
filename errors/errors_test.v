@@ -1,5 +1,7 @@
 module errors
 
+import os
+
 fn free_owned_str(s string) {
 	if s != '' {
 		unsafe { s.free() }
@@ -491,6 +493,21 @@ fn test_cause_chain_exact_max_depth_64_parity() {
 	assert category_of(rc) == .timeout
 	assert has_code(cur, 2005)
 	assert has_category(cur, .timeout)
+}
+
+fn test_destroy_owned_message_error_frees_os_error_box_and_message() {
+	msg := 'owned diagnostic'.clone()
+	err := os.error_posix(code: 2, msg: msg)
+	assert err is MessageError
+	assert err.code() == 2
+	assert err.msg() == 'owned diagnostic'
+	destroy_owned_message_error(err)
+	destroy_owned_message_error(none)
+	destroy_owned_message_error(error_sentinel)
+
+	literal := error_with_code('literal diagnostic', 2)
+	assert literal.msg() == 'literal diagnostic'
+	destroy_error(literal)
 }
 
 fn test_destroy_error_payload_is_idempotent() {

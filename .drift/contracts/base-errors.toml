@@ -97,8 +97,13 @@ then.error_code = ""
 then.bool_output = true
 then.bool_secondary = true
 
+[cases.owned-message-error-teardown-passes-lsan]
+at = ["unit"]
+when.operation = "owned_message_error_lsan"
+then.int_output = 0
+
 [approval]
-behavior_ref = "dr2b:1b1083c56361"
+behavior_ref = "dr2b:0362a4b994ab"
 assurance_ref = "dr2a:b9945104e0db"
 by = "Lukasz Radkiewicz"
-at = 2026-12-09T10:11:35Z
+at = 2026-12-21T02:20:38Z
