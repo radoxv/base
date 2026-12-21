@@ -36,7 +36,7 @@ def main():
     (ROOT / '.drift-work').mkdir(exist_ok=True)
     result_dir = Path(tempfile.mkdtemp(prefix='mutation.', dir=ROOT / '.drift-work'))
     results = []
-    copy_items = ['v.mod', 'base.v', 'types', 'errors', 'validate', 'resources', 'context', 'clock', 'config', 'realtime', 'examples', 'tools']
+    copy_items = ['v.mod', 'base.v', 'types', 'errors', 'validate', 'resources', 'context', 'clock', 'config', 'realtime', 'files', 'examples', 'tools']
     with tempfile.TemporaryDirectory() as tmp:
         target = Path(tmp) / 'base'
         target.mkdir()

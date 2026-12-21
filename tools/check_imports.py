@@ -22,6 +22,7 @@ ALLOWED_RUNTIME_IMPORTS = {
     'base.clock': {'base.errors', 'base.context', 'sync', 'sync.stdatomic', 'time'},
     'base.config': {'base.errors', 'base.validate', 'base.context', 'os', 'sync', 'time'},
     'base.realtime': {'base.errors', 'base.clock', 'base.context', 'base.resources', 'time'},
+    'base.files': {'base.errors', 'sync.stdatomic'},
 }
 
 

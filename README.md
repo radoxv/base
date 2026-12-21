@@ -103,11 +103,11 @@ fn main() {
 
 Runnable examples verified with 0 leaks under `-gc none` (`make lsan`):
 - [`examples/basic/main.v`](examples/basic/main.v) — minimal `base.types` usage
-- [`examples/e2e/main.v`](examples/e2e/main.v) — all 8 submodules wired together (`config` → `types` → `validate` + `errors` → `clock` + `context` → `resources` → `realtime`)
+- [`examples/e2e/main.v`](examples/e2e/main.v) — all 8 core submodules wired together (`config` → `types` → `validate` + `errors` → `clock` + `context` → `resources` → `realtime`)
 
 ## Modules
 
-Root module `base.v` (`import base`) exposes `base.version` alongside eight submodules:
+Root module `base.v` (`import base`) exposes `base.version` alongside nine submodules:
 
 | Module | Import | Summary |
 | :--- | :--- | :--- |
@@ -120,6 +120,7 @@ Root module `base.v` (`import base`) exposes `base.version` alongside eight subm
 | [`clock`](docs/modules/clock.md) | `import base.clock` | Civil `SystemClock`, domain-tagged `Instant`/`MonotonicClock`, non-regressing `ManualClock`, RFC3339 `Timestamp`, context-aware `sleep`/`wait_until` |
 | [`config`](docs/modules/config.md) | `import base.config` | Precedence-ordered `SourceSpec`/`Source` (`memory`, `file`, `env`, `args`), `Schema` and field helpers, redacted immutable `Snapshot`, linear `diff_snapshots`, atomic `Watcher` |
 | [`realtime`](docs/modules/realtime.md) | `import base.realtime` | `ExecutionProfile`, domain-checked `Deadline`, bounded `TimingReport`, `measure`/`measure_with_budget` and closure-free `*_with_data` variants |
+| [`files`](docs/modules/files.md) | `import base.files` | Fail-closed regular file I/O (`O_NOFOLLOW`/`O_NONBLOCK`/`fstat`), pinned `RegularFile`, crash-atomic `write_new_immutable`/`write_atomic_replace`, and non-blocking `FileLock` |
 
 ## Documentation
 
@@ -132,7 +133,7 @@ Root module `base.v` (`import base`) exposes `base.version` alongside eight subm
 Toolchain and analyzer pins live in [`.v-version`](.v-version),
 [`tools/v-commit`](tools/v-commit), [`vlint.toml`](vlint.toml) (policy schema v2),
 [`tools/drift/cli-version`](tools/drift/cli-version), and
-[`tools/drift/revision`](tools/drift/revision) (8 contracts / 81 cases, owner-approved before release).
+[`tools/drift/revision`](tools/drift/revision) (9 contracts / 91 cases, owner-approved before release).
 
 ```sh
 V_C_ERROR_BUG_REPORT_DISABLED=1 make check   # full local verification gate
@@ -148,7 +149,7 @@ make check-docs        # version parity, Markdown links, DRIFT counts, Quick Sta
 make ext-probe         # external VMODULES consumer build (GC default and -gc none)
 make fmt               # check V formatting
 make vet               # reject any v vet diagnostic
-make test              # run all 16 unit/law suites + examples (GC default)
+make test              # run all 17 unit/law suites + examples (GC default)
 make lsan              # run suites + examples under -gc none + ASan/LSan/UBSan
 make tsan              # run concurrent suites under -gc none + ThreadSanitizer
 make lint              # run vlint against vlint.toml
