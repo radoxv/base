@@ -1,7 +1,7 @@
 # AGENTS.md — radoxv/base
 
-Zero-dependency V 0.5.3 foundation library (`base.v` + 8 acyclic submodules:
-`types`, `errors`, `validate`, `resources`, `context`, `clock`, `config`, `realtime`).
+Zero-dependency V 0.5.3 foundation library (`base.v` + 9 acyclic submodules:
+`types`, `errors`, `validate`, `resources`, `context`, `clock`, `config`, `realtime`, `files`).
 Supports default GC and `-gc none` (0 leaks under ASan/LSan/UBSan; 0 races under TSan).
 
 ## Progressive reading (do NOT bulk-read `docs/` or all contracts)

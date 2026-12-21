@@ -4,10 +4,15 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- **`base.files`:** add zero-dependency, fail-closed, `-gc none`-safe regular file I/O and advisory locking submodule (`files/files.v`, `files/files_nix.c.v`, `files/files_windows.c.v`, error codes `9001..9015`):
+  - `open_regular_readonly` / `RegularFile` (`dev`, `ino`, `size`, and second-resolution `mtime`/`ctime` pinned, `read_exact_into`, idempotent `close()`/`destroy()`)
+  - `read_regular` / `read_regular_into` (`O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK`, `fstat`/`S_ISREG`, optional `require_single_link` & `forbid_writable_mode`, `EINTR` loops, 1 GiB I/O chunking, max-byte ceiling)
+  - `write_new_immutable` (crash-atomic via unique same-directory `O_EXCL|O_NOFOLLOW` temp file with PID+timestamp+seq naming, `fchmod`, `fsync`, `close`, non-overwriting `link`, `unlink` temp, parent dir `fsync`)
+  - `write_atomic_replace` (same-directory `O_EXCL|O_NOFOLLOW` temp file with PID+timestamp+seq naming, write, `fchmod`, `fsync`, `close`, atomic `rename`, parent dir `fsync`)
+  - `acquire_exclusive_lock` / `FileLock` (`O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK`, `0o600`, `fstat`/`S_ISREG`, `flock(LOCK_EX|LOCK_NB)` on POSIX, idempotent `release()`/`close()`/`destroy()`)
+  - Portable Windows stub failing closed with `err_unsupported_os`; add unit/policy/FIFO/crash-safe/lock/LSan tests (`files/files_test.v`), module docs (`docs/modules/files.md`), and register `files` in `README.md`, `AGENTS.md`, and `tools/mutation_probe.py`.
 - **DRIFT:** Bind owned message error teardown to an actual leak-sanitized test binary in the DRIFT gate.
-
 - **`base.errors`:** add `destroy_owned_message_error` to release a builtin error box and its exclusively owned message under `-gc none`.
-
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
 
 ## 0.3.1

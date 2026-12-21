@@ -18,6 +18,7 @@ include = [
 	"clock/**/*.v",
 	"config/**/*.v",
 	"realtime/**/*.v",
+	"files/**/*.v",
 	"examples/**/*.v",
 ]
 exclude = [".build/**", ".drift/**", ".drift-work/**", ".vendor/**", "tools/**", ".toolchain/**"]

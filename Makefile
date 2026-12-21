@@ -13,7 +13,7 @@ EPOCH := $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
 OUT ?= .build/dist
 BIN ?=
 VMOD_ROOT := $(CURDIR)/.build/vmodules
-MODULE_DIRS := types errors validate resources context clock config realtime
+MODULE_DIRS := types errors validate resources context clock config realtime files
 FMT_TARGETS := base.v $(MODULE_DIRS) examples
 
 .PHONY: vmod-shim test fmt vet lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check package clean

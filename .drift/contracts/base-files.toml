@@ -1,0 +1,133 @@
+drift = "0.3"
+id = "base-files"
+intent = "Verify zero-dependency fail-closed regular-file I/O, pinned read-only RegularFile identity checks, crash-atomic immutable creation (0o400), atomic same-directory replacement, and non-blocking exclusive advisory file locking in base.files."
+
+[use]
+profile = "types-api@1"
+
+[scope]
+surface = "base.files"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["files/**"]
+
+[cases.read-regular-and-into-roundtrip-exact-bytes]
+at = ["unit"]
+writes = []
+when.operation = "read_regular_and_into"
+when.input = "hello-files"
+then.ok = true
+then.error_code = ""
+then.int_output = 11
+then.text_output = "hello-files"
+
+[cases.read-regular-rejects-zero-limits-and-invalid-path]
+at = ["unit"]
+writes = []
+when.operation = "read_zero_limits_and_path"
+then.ok = false
+then.error_code = "9002"
+then.category = "invalid_input"
+then.text_output = "path=9001|limits=9002"
+
+[cases.read-regular-rejects-symlink-directory-and-oversize]
+at = ["unit"]
+writes = []
+when.operation = "read_reject_symlink_dir_oversize"
+when.int_limit = 4
+then.ok = false
+then.error_code = "9007"
+then.category = "invalid_input"
+then.text_output = "symlink=9007|dir=9006|oversize=9010"
+
+[cases.read-regular-enforces-forbid-writable-and-single-link]
+at = ["unit"]
+writes = []
+when.operation = "read_hardening_checks"
+then.ok = false
+then.error_code = "9008"
+then.category = "invalid_input"
+then.text_output = "writable=9008|links=9009"
+
+[cases.write-new-immutable-creates-readonly-and-rejects-existing]
+at = ["unit"]
+writes = []
+when.operation = "write_new_immutable_exclusive"
+when.input = "sealed-v1"
+then.ok = false
+then.error_code = "9011"
+then.category = "conflict"
+then.bool_output = true
+then.text_output = "sealed-v1"
+
+[cases.write-atomic-replace-swaps-payload-and-validates-bounds]
+at = ["unit"]
+writes = []
+when.operation = "write_atomic_replace_and_bounds"
+when.input = "v1"
+when.text_arg = "v2-updated"
+when.int_limit = 4
+then.ok = true
+then.error_code = ""
+then.text_output = "v2-updated"
+then.text_secondary = "max=9010|mode=9003"
+
+[cases.open-regular-readonly-pins-identity-and-detects-change]
+at = ["unit"]
+writes = []
+when.operation = "regular_file_pinned_read"
+when.input = "pin-data"
+then.ok = true
+then.error_code = ""
+then.int_output = 8
+then.bool_output = true
+then.text_output = "pin-data"
+
+[cases.acquire-exclusive-lock-rejects-contention-and-reacquires-after-release]
+at = ["unit"]
+writes = []
+when.operation = "exclusive_lock_contention"
+then.ok = false
+then.error_code = "9013"
+then.category = "conflict"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.acquire-exclusive-lock-rejects-symlink-and-fifo]
+at = ["unit"]
+writes = []
+when.operation = "exclusive_lock_rejects_non_regular"
+then.ok = false
+then.error_code = "9007"
+then.category = "invalid_input"
+then.text_output = "symlink=9007|fifo=9006"
+
+[cases.uninitialized-handles-fail-closed-and-destroy-idempotently]
+at = ["unit"]
+writes = []
+when.operation = "uninitialized_handles"
+then.ok = false
+then.error_code = "9004"
+then.category = "invalid_input"
+then.bool_output = true
+
+[decisions.write-immutable-publish-strategy]
+kind = "choice"
+ask = "How should write_new_immutable publish a new 0o400 file without leaving torn outputs on crash?"
+pick = "temp-fsync-hardlink"
+cases = ["write-new-immutable-creates-readonly-and-rejects-existing"]
+evidence = "observed"
+why = "Choose temp-fsync-hardlink because mid-write crashes never leave a torn 0o400 file at the target path; trade-off is requiring hard-link support on the destination filesystem."
+revisit_if = "target filesystems lack POSIX link() support and require renameat2(RENAME_NOREPLACE)"
+decide_by = "approval"
+options.temp-fsync-hardlink = { does = "Write O_EXCL temp, fchmod+fsync, link() onto target, unlink temp, and fsync parent dir.", complexity = "2/4", effort_h = 2.0, risk = "1/4", undo = "easy" }
+options.direct-open-excl = { does = "Open final path with O_CREAT|O_EXCL and unlink on error; crashes leave torn 0o400 files.", complexity = "1/4", effort_h = 1.0, risk = "3/4", undo = "easy" }
+
+[approval]
+behavior_ref = "dr2b:6f222da9f45d"
+assurance_ref = "dr2a:96b21cede5ae"
+by = "Lukasz Radkiewicz"
+at = 2026-12-21T13:26:37Z
