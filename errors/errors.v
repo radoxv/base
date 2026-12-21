@@ -672,6 +672,22 @@ pub fn destroy_error(err IError) {
 	}
 }
 
+// destroy_owned_message_error releases an exclusively owned builtin MessageError
+// and its separately owned heap message under -gc none. Call only when the
+// producer is known to transfer both allocations; a MessageError type check
+// cannot establish ownership. Safe no-op on none, error_sentinel, or other types.
+// Use destroy_error instead for a MessageError with a borrowed or literal message.
+pub fn destroy_owned_message_error(err IError) {
+	if err is none || err == error_sentinel || err !is MessageError {
+		return
+	}
+	msg := err.msg()
+	unsafe {
+		err.free()
+		msg.free()
+	}
+}
+
 // ErrorGroup aggregates up to max_errors owned errors in deterministic insertion order.
 // Single owner; do not destroy shallow copies; call destroy() under -gc none. Not thread-safe.
 pub struct ErrorGroup {
