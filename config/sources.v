@@ -218,6 +218,7 @@ pub fn (s ArgsSource) read_all() !RawEntries {
 fn read_source_spec(spec SourceSpec) !RawEntries {
 	return match spec {
 		MemorySource { spec.read_all() }
+		TextSource { spec.read_all() }
 		FileSource { spec.read_all() }
 		EnvSource { spec.read_all() }
 		ArgsSource { spec.read_all() }

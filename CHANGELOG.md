@@ -4,6 +4,7 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- **`base.config`:** add in-memory INI `TextSource` (reusing the exact `FileSource` grammar, section/escape/duplicate/NUL/max_bytes/max_entries checks without temporary files, supported in `SourceSpec` and `Watcher`) and full-range checked unsigned 64-bit fields (`ValueType.u64_val`, `u64_field`, `u64_range_field`, `Snapshot.get_u64`, `Snapshot.find_u64`, with `format_redacted`, `equals_values`, `clone`, `validate_entries`, and `diff_snapshots` parity).
 - **`base.files`:** add zero-dependency, fail-closed, `-gc none`-safe regular file I/O and advisory locking submodule (`files/files.v`, `files/files_nix.c.v`, `files/files_windows.c.v`, error codes `9001..9015`):
   - `open_regular_readonly` / `RegularFile` (`dev`, `ino`, `size`, and second-resolution `mtime`/`ctime` pinned, `read_exact_into`, idempotent `close()`/`destroy()`)
   - `read_regular` / `read_regular_into` (`O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK`, `fstat`/`S_ISREG`, optional `require_single_link` & `forbid_writable_mode`, `EINTR` loops, 1 GiB I/O chunking, max-byte ceiling)

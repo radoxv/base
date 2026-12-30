@@ -144,7 +144,7 @@ pub fn (mut r RawEntries) destroy() {
 }
 
 // Source produces a complete set of raw configuration entries from an input medium.
-// Implemented by MemorySource, FileSource, EnvSource, and ArgsSource.
+// Implemented by MemorySource, TextSource, FileSource, EnvSource, and ArgsSource.
 pub interface Source {
 	name() string
 	kind() SourceKind
@@ -153,7 +153,7 @@ pub interface Source {
 
 // SourceSpec is a closed sum type of built-in concrete sources enabling deep ownership and
 // leak-free cloning inside long-lived Watchers without interface boxing under -gc none.
-pub type SourceSpec = ArgsSource | EnvSource | FileSource | MemorySource
+pub type SourceSpec = ArgsSource | EnvSource | FileSource | MemorySource | TextSource
 
 // ValueType declares the expected scalar type for a Schema field.
 // Zero value is .unset (fail-closed in Schema.validate()).
@@ -162,6 +162,7 @@ pub enum ValueType {
 	str_val
 	int_val
 	bool_val
+	u64_val
 }
 
 // FieldSpec defines a single typed configuration key without hidden fallback defaults.
@@ -175,6 +176,8 @@ pub:
 	min_val    i64
 	has_max    bool
 	max_val    i64
+	min_u64    u64
+	max_u64    u64
 	non_empty  bool
 }
 
@@ -222,6 +225,29 @@ pub fn int_range_field(key string, min_val i64, max_val i64, required bool) Fiel
 	}
 }
 
+// u64_field constructs an explicit unsigned 64-bit integer FieldSpec without range bounds.
+pub fn u64_field(key string, required bool) FieldSpec {
+	return FieldSpec{
+		key:        key
+		value_type: .u64_val
+		required:   required
+	}
+}
+
+// u64_range_field constructs an explicit u64 FieldSpec bounded by [min_val, max_val].
+// Inverted bounds (min_val > max_val) are rejected fail-closed by Schema.validate().
+pub fn u64_range_field(key string, min_val u64, max_val u64, required bool) FieldSpec {
+	return FieldSpec{
+		key:        key
+		value_type: .u64_val
+		required:   required
+		has_min:    true
+		min_u64:    min_val
+		has_max:    true
+		max_u64:    max_val
+	}
+}
+
 // bool_field constructs an explicit boolean FieldSpec.
 pub fn bool_field(key string, required bool) FieldSpec {
 	return FieldSpec{
@@ -266,7 +292,11 @@ fn validate_schema_and_index(s Schema) !KeyIndex {
 		if f.value_type == .unset {
 			return errors.new_literal(err_invalid_schema, .invalid_input, 'field value_type cannot be unset')
 		}
-		if f.has_min && f.has_max && f.min_val > f.max_val {
+		if f.value_type == .u64_val {
+			if f.has_min && f.has_max && f.min_u64 > f.max_u64 {
+				return errors.new_literal(err_invalid_schema, .invalid_input, 'min_u64 cannot exceed max_u64')
+			}
+		} else if f.has_min && f.has_max && f.min_val > f.max_val {
 			return errors.new_literal(err_invalid_schema, .invalid_input, 'min_val cannot exceed max_val')
 		}
 		h := fnv1a_str(f.key)

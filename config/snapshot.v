@@ -8,6 +8,7 @@ struct ResolvedValue {
 	value_type ValueType
 	str_val    string
 	int_val    i64
+	u64_val    u64
 	bool_val   bool
 	origin     string
 	kind       SourceKind
@@ -157,6 +158,16 @@ fn validate_entries_into(entries []EntryView, schema Schema, schema_idx KeyIndex
 					rep.add(f.key, err_validation_failed, 'integer value out of bounds')!
 				}
 			}
+			.u64_val {
+				uv := parse_strict_u64(e.raw_value) or {
+					errors.destroy_error(err)
+					rep.add(f.key, err_type_mismatch, 'expected unsigned integer value')!
+					continue
+				}
+				if (f.has_min && uv < f.min_u64) || (f.has_max && uv > f.max_u64) {
+					rep.add(f.key, err_validation_failed, 'unsigned integer value out of bounds')!
+				}
+			}
 			.bool_val {
 				_ = parse_strict_bool(e.raw_value) or {
 					unsafe { err.free() }
@@ -209,6 +220,15 @@ pub fn (s Snapshot) find_int(key string) ?i64 {
 	return s.values[idx].int_val
 }
 
+// find_u64 returns the u64 value if key is present with ValueType.u64_val, else none.
+pub fn (s Snapshot) find_u64(key string) ?u64 {
+	idx := find_resolved_index(s.values, key)
+	if idx < 0 || s.values[idx].value_type != .u64_val {
+		return none
+	}
+	return s.values[idx].u64_val
+}
+
 // find_bool returns the bool value if key is present with ValueType.bool_val, else none.
 pub fn (s Snapshot) find_bool(key string) ?bool {
 	idx := find_resolved_index(s.values, key)
@@ -242,6 +262,19 @@ pub fn (s Snapshot) get_int(key string) !i64 {
 		return errors.new_literal(err_type_mismatch, .invalid_input, 'configuration key is not an integer')
 	}
 	return s.values[idx].int_val
+}
+
+// get_u64 returns the u64 value for key.
+// Fails with err_missing_key if absent or err_type_mismatch if not ValueType.u64_val.
+pub fn (s Snapshot) get_u64(key string) !u64 {
+	idx := find_resolved_index(s.values, key)
+	if idx < 0 {
+		return errors.new_literal(err_missing_key, .not_found, 'configuration key not found')
+	}
+	if s.values[idx].value_type != .u64_val {
+		return errors.new_literal(err_type_mismatch, .invalid_input, 'configuration key is not an unsigned integer')
+	}
+	return s.values[idx].u64_val
 }
 
 // get_bool returns the bool value for key.
@@ -298,6 +331,11 @@ pub fn (s Snapshot) equals_values(other Snapshot) bool {
 					return false
 				}
 			}
+			.u64_val {
+				if a.u64_val != b.u64_val {
+					return false
+				}
+			}
 			.bool_val {
 				if a.bool_val != b.bool_val {
 					return false
@@ -319,6 +357,7 @@ pub fn (s Snapshot) clone() Snapshot {
 			value_type: rv.value_type
 			str_val:    own_str(rv.str_val)
 			int_val:    rv.int_val
+			u64_val:    rv.u64_val
 			bool_val:   rv.bool_val
 			origin:     own_str(rv.origin)
 			kind:       rv.kind
@@ -356,6 +395,7 @@ pub fn (s Snapshot) format_redacted(replacement string) !string {
 			match rv.value_type {
 				.str_val { total_len += u64(rv.str_val.len) }
 				.int_val { total_len += u64(format_i64_buf(rv.int_val, mut num_buf)) }
+				.u64_val { total_len += u64(format_u64_buf(rv.u64_val, mut num_buf)) }
 				.bool_val { total_len += if rv.bool_val { u64(4) } else { u64(5) } }
 				.unset {}
 			}
@@ -393,6 +433,11 @@ pub fn (s Snapshot) format_redacted(replacement string) !string {
 					}
 					.int_val {
 						n := format_i64_buf(rv.int_val, mut num_buf)
+						vmemcpy(out + pos, &num_buf[0], n)
+						pos += n
+					}
+					.u64_val {
+						n := format_u64_buf(rv.u64_val, mut num_buf)
 						vmemcpy(out + pos, &num_buf[0], n)
 						pos += n
 					}
@@ -458,6 +503,25 @@ fn parse_strict_i64(raw string) !i64 {
 	return i64(acc)
 }
 
+fn parse_strict_u64(raw string) !u64 {
+	if raw == '' {
+		return errors.new_literal(err_type_mismatch, .invalid_input, 'expected unsigned integer value')
+	}
+	mut acc := u64(0)
+	for i := 0; i < raw.len; i++ {
+		b := raw[i]
+		if b < `0` || b > `9` {
+			return errors.new_literal(err_type_mismatch, .invalid_input, 'expected unsigned integer value')
+		}
+		d := u64(b - `0`)
+		if acc > (max_u64 - d) / 10 {
+			return errors.new_literal(err_type_mismatch, .invalid_input, 'unsigned integer overflow')
+		}
+		acc = acc * 10 + d
+	}
+	return acc
+}
+
 fn parse_strict_bool(raw string) !bool {
 	if raw == 'true' {
 		return true
@@ -497,6 +561,27 @@ fn format_i64_buf(v i64, mut buf [32]u8) int {
 		buf[pos] = `-`
 		pos++
 	}
+	for i := rn - 1; i >= 0; i-- {
+		buf[pos] = rev[i]
+		pos++
+	}
+	return pos
+}
+
+fn format_u64_buf(v u64, mut buf [32]u8) int {
+	if v == 0 {
+		buf[0] = `0`
+		return 1
+	}
+	mut mag := v
+	mut rev := [32]u8{}
+	mut rn := 0
+	for mag > 0 {
+		rev[rn] = u8(`0` + (mag % 10))
+		mag /= 10
+		rn++
+	}
+	mut pos := 0
 	for i := rn - 1; i >= 0; i-- {
 		buf[pos] = rev[i]
 		pos++
@@ -627,6 +712,20 @@ fn populate_resolved_from_merged(merged []Entry, merge_idx KeyIndex, schema Sche
 					key:        e.k.clone()
 					value_type: .int_val
 					int_val:    iv
+					origin:     e.org.clone()
+					kind:       e.knd
+					sensitive:  f.sensitive
+				}
+			}
+			.u64_val {
+				uv := parse_strict_u64(e.val)!
+				if (f.has_min && uv < f.min_u64) || (f.has_max && uv > f.max_u64) {
+					return errors.new_literal(err_validation_failed, .invalid_input, 'unsigned integer value out of bounds')
+				}
+				resolved << ResolvedValue{
+					key:        e.k.clone()
+					value_type: .u64_val
+					u64_val:    uv
 					origin:     e.org.clone()
 					kind:       e.knd
 					sensitive:  f.sensitive

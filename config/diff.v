@@ -225,6 +225,28 @@ fn (mut db DiffBuilder) write_i64(v i64) !(int, int) {
 	return off, n
 }
 
+fn (mut db DiffBuilder) write_u64(v u64) !(int, int) {
+	n := u64_decimal_len(v)
+	db.ensure_buf_space(u64(n) + u64(1))!
+	off := db.pos
+	if v == 0 {
+		db.buf[off] = `0`
+		db.buf[off + 1] = 0
+		db.pos = off + 2
+		return off, 1
+	}
+	mut mag := v
+	mut idx := off + n - 1
+	for mag > 0 {
+		db.buf[idx] = u8(`0` + (mag % 10))
+		mag /= 10
+		idx--
+	}
+	db.buf[off + n] = 0
+	db.pos = off + n + 1
+	return off, n
+}
+
 fn (mut db DiffBuilder) write_value(rv &ResolvedValue) !(int, int) {
 	match rv.value_type {
 		.str_val {
@@ -236,6 +258,9 @@ fn (mut db DiffBuilder) write_value(rv &ResolvedValue) !(int, int) {
 		}
 		.int_val {
 			return db.write_i64(rv.int_val)
+		}
+		.u64_val {
+			return db.write_u64(rv.u64_val)
 		}
 		.bool_val, .unset {
 			return 0, 0
@@ -676,9 +701,23 @@ fn resolved_values_equal(a &ResolvedValue, b &ResolvedValue) bool {
 	return match a.value_type {
 		.str_val { a.str_val == b.str_val }
 		.int_val { a.int_val == b.int_val }
+		.u64_val { a.u64_val == b.u64_val }
 		.bool_val { a.bool_val == b.bool_val }
 		.unset { true }
 	}
+}
+
+fn u64_decimal_len(v u64) int {
+	if v == 0 {
+		return 1
+	}
+	mut n := 0
+	mut mag := v
+	for mag > 0 {
+		mag /= 10
+		n++
+	}
+	return n
 }
 
 fn i64_decimal_len(v i64) int {
