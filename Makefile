@@ -16,7 +16,13 @@ VMOD_ROOT := $(CURDIR)/.build/vmodules
 MODULE_DIRS := types errors validate resources context clock config realtime files
 FMT_TARGETS := base.v $(MODULE_DIRS) examples
 
-.PHONY: vmod-shim test fmt vet lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check package clean
+# base.v only declares a version constant; the Windows backend is not built on Linux.
+COVERAGE_FILES := clock/clock.v config/config.v config/diff.v config/index.v \
+	config/parser.v config/snapshot.v config/sources.v config/watcher.v \
+	context/context.v errors/errors.v files/files.v files/files_nix.c.v \
+	realtime/realtime.v resources/resources.v types/types.v validate/validate.v
+
+.PHONY: vmod-shim test coverage fmt vet lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check package clean
 
 vmod-shim:
 	@mkdir -p '$(VMOD_ROOT)'
@@ -24,6 +30,15 @@ vmod-shim:
 
 test:
 	V='$(V)' python3 tools/test.py
+
+coverage: vmod-shim
+	rm -rf -- .build/cover
+	mkdir -p .build/cover
+	VMODULES='$(VMOD_ROOT)' '$(V)' -coverage .build/cover test $(MODULE_DIRS)
+	'$(V)' cover --json .build/cover/report.json .build/cover
+	@expected=(); for file in $(COVERAGE_FILES); do \
+		path=$$(realpath -e -- "$$file"); expected+=(--expect "$$path"); \
+	done; python3 tools/check_v_coverage.py .build/cover/report.json --fail-under 70 "$${expected[@]}"
 
 fmt:
 	'$(V)' fmt -verify $(FMT_TARGETS)

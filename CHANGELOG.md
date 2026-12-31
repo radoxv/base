@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Add a fail-closed Linux CI gate requiring 70% line coverage in each executable library source file.
+
 ## 0.4.1
 
 - **Release tooling:** build the `base.errors` sanitizer fixture on demand when the DRIFT release gate starts from a clean checkout.
