@@ -6,7 +6,7 @@ intent = "Verify in-memory INI TextSource bounds/grammar parity and checked u64 
 profile = "types-api@1"
 
 [scope]
-surface = "base.config"
+surface = "base.config.text_u64"
 writes = []
 reads = []
 indirect = "none"
@@ -51,3 +51,9 @@ when.operation = "parse_u64_overflow"
 when.input = "18446744073709551616"
 then.ok = false
 then.error_code = "7005"
+
+[approval]
+behavior_ref = "dr2b:81be001a1046"
+assurance_ref = "dr2a:0915449deaf7"
+by = "Lukasz Radkiewicz"
+at = 2026-12-31T08:24:30Z
