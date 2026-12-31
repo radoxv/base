@@ -20,6 +20,24 @@ fn decode_int_samples(any_val json2.Any) ![]int {
 }
 
 fn owned_message_error_lsan(mut ctx drift_v.DriftContext) !int {
+	if !os.exists('.build/drift-errors-lsan') {
+		os.mkdir_all('.build')!
+		v_bin := os.getenv_opt('V') or { 'v' }
+		build_args := [v_bin, '-nocache', '-skip-running', '-gc', 'none', '-cc', 'gcc', '-cflags',
+			'-O0 -fsanitize=address,leak,undefined', '-o', '.build/drift-errors-lsan',
+			'errors/errors_test.v']
+		build := os.exec(build_args)
+		defer {
+			unsafe {
+				(&array(&build_args)).free()
+				build.output.free()
+			}
+		}
+		if build.exit_code != 0 {
+			eprintln(build.output)
+			return error('failed to build the owned-message-error sanitizer fixture')
+		}
+	}
 	if !ctx.in_mutation {
 		for path in ['Makefile', 'errors/errors.v', 'errors/errors_test.v', '.build/drift-errors-lsan'] {
 			raw := os.read_bytes(path)!

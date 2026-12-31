@@ -4,6 +4,10 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.4.1
+
+- **Release tooling:** build the `base.errors` sanitizer fixture on demand when the DRIFT release gate starts from a clean checkout.
+
 ## 0.4.0
 
 - **Memory and tooling:** pass scratch storage into config validation and reuse the verified file buffer for owned reads, preserving error-atomic `read_exact_into`. Adopt the 96-rule `gc-none-v053` profile with vlint 0.5.4, DRIFT 0.19.0 and shared workflows v1.0.11.
