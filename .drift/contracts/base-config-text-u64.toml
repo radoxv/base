@@ -1,0 +1,59 @@
+drift = "0.3"
+id = "base-config-text-u64"
+intent = "Verify in-memory INI TextSource bounds/grammar parity and checked u64 fields (u64_field, u64_range_field, get_u64, find_u64) in base.config."
+
+[use]
+profile = "types-api@1"
+
+[scope]
+surface = "base.config.text_u64"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = [
+  "config/config.v", "config/parser.v", "config/snapshot.v", "config/diff.v", "config/watcher.v",
+  "config/sources.v",
+]
+
+[cases.text-source-parses-sectioned-ini-and-u64]
+at = ["unit"]
+writes = []
+when.operation = "load_text_u64"
+when.input = "[memory]\nram_cap_bytes = 18446744073709551615\n"
+then.ok = true
+then.error_code = ""
+then.text_output = "18446744073709551615"
+
+[cases.text-source-rejects-oversized-content]
+at = ["unit"]
+writes = []
+when.operation = "load_text_max_bytes"
+when.input = "ram_cap_bytes = 123456789"
+when.int_limit = 4
+then.ok = false
+then.error_code = "7011"
+
+[cases.u64-range-field-rejects-inverted-bounds]
+at = ["unit"]
+writes = []
+when.operation = "u64_range_field_inverted"
+when.int_input = 100
+when.int_arg = 50
+then.ok = false
+then.error_code = "7009"
+
+[cases.u64-rejects-negative-and-overflow]
+at = ["unit"]
+writes = []
+when.operation = "parse_u64_overflow"
+when.input = "18446744073709551616"
+then.ok = false
+then.error_code = "7005"
+
+[approval]
+behavior_ref = "dr2b:81be001a1046"
+assurance_ref = "dr2a:0915449deaf7"
+by = "Lukasz Radkiewicz"
+at = 2026-12-31T08:24:30Z

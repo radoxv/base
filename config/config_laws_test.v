@@ -557,6 +557,7 @@ fn oracle_read_file(s FileSource) !RawEntries {
 fn oracle_read_spec(spec SourceSpec) !RawEntries {
 	return match spec {
 		MemorySource { oracle_read_memory(spec) }
+		TextSource { spec.read_all() }
 		EnvSource { oracle_read_env(spec) }
 		ArgsSource { oracle_read_args(spec) }
 		FileSource { oracle_read_file(spec) }
@@ -626,6 +627,20 @@ fn oracle_populate_resolved(merged []Entry, schema Schema, mut resolved []Resolv
 					key:        e.k.clone()
 					value_type: .int_val
 					int_val:    iv
+					origin:     e.org.clone()
+					kind:       e.knd
+					sensitive:  f.sensitive
+				}
+			}
+			.u64_val {
+				uv := parse_strict_u64(e.val)!
+				if (f.has_min && uv < f.min_u64) || (f.has_max && uv > f.max_u64) {
+					return errors.new_literal(err_validation_failed, .invalid_input, 'unsigned integer value out of bounds')
+				}
+				resolved << ResolvedValue{
+					key:        e.k.clone()
+					value_type: .u64_val
+					u64_val:    uv
 					origin:     e.org.clone()
 					kind:       e.knd
 					sensitive:  f.sensitive
@@ -738,6 +753,16 @@ fn oracle_validate_entries_into(entries []EntryView, schema Schema, mut rep vali
 				}
 				if (f.has_min && iv < f.min_val) || (f.has_max && iv > f.max_val) {
 					rep.add(f.key, err_validation_failed, 'integer value out of bounds')!
+				}
+			}
+			.u64_val {
+				uv := parse_strict_u64(e.raw_value) or {
+					errors.destroy_error(err)
+					rep.add(f.key, err_type_mismatch, 'expected unsigned integer value')!
+					continue
+				}
+				if (f.has_min && uv < f.min_u64) || (f.has_max && uv > f.max_u64) {
+					rep.add(f.key, err_validation_failed, 'unsigned integer value out of bounds')!
 				}
 			}
 			.bool_val {
@@ -1609,6 +1634,16 @@ fn oracle_format_resolved_val(rv ResolvedValue) string {
 				return tos(p, n)
 			}
 		}
+		.u64_val {
+			mut nb := [32]u8{}
+			n := format_u64_buf(rv.u64_val, mut nb)
+			unsafe {
+				mut p := malloc_noscan(n + 1)
+				vmemcpy(p, &nb[0], n)
+				p[n] = 0
+				return tos(p, n)
+			}
+		}
 		.bool_val {
 			return own_str(if rv.bool_val { 'true' } else { 'false' })
 		}
@@ -1662,6 +1697,7 @@ fn oracle_diff_snapshots_nested(a Snapshot, b Snapshot, repl string) []OracleDif
 			same := ra.value_type == rb.value_type && match ra.value_type {
 				.str_val { ra.str_val == rb.str_val }
 				.int_val { ra.int_val == rb.int_val }
+				.u64_val { ra.u64_val == rb.u64_val }
 				.bool_val { ra.bool_val == rb.bool_val }
 				.unset { true }
 			}

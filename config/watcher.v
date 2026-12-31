@@ -286,6 +286,14 @@ fn clone_source_spec(spec SourceSpec) SourceSpec {
 				pairs:       pairs
 			})
 		}
+		TextSource {
+			SourceSpec(TextSource{
+				source_name: own_str(spec.source_name)
+				content:     own_str(spec.content)
+				max_bytes:   spec.max_bytes
+				max_entries: spec.max_entries
+			})
+		}
 		FileSource {
 			SourceSpec(FileSource{
 				path:        own_str(spec.path)
@@ -352,6 +360,14 @@ fn free_owned_sources(mut items []OwnedSourceSpec) {
 				}
 				if spec.pairs.cap > 0 {
 					unsafe { spec.pairs.free() }
+				}
+			}
+			TextSource {
+				if spec.source_name.len > 0 {
+					unsafe { spec.source_name.free() }
+				}
+				if spec.content.len > 0 {
+					unsafe { spec.content.free() }
 				}
 			}
 			FileSource {
@@ -426,6 +442,8 @@ fn clone_schema(s Schema) Schema {
 			min_val:    f.min_val
 			has_max:    f.has_max
 			max_val:    f.max_val
+			min_u64:    f.min_u64
+			max_u64:    f.max_u64
 			non_empty:  f.non_empty
 		}
 	}

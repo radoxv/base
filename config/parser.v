@@ -124,7 +124,7 @@ pub fn (s FileSource) read_all() !RawEntries {
 	// upfront; parse_file_lines grows key_idx on actual entry insertion via ensure_entries.
 	init_key_hint := if bounded_cap < 65536 { bounded_cap } else { 65536 }
 	mut items := []Entry{cap: init_cap}
-	res := parse_file_content(content, s.path, s.max_entries, init_key_hint, mut items)
+	res := parse_file_content(content, s.path, .file, s.max_entries, init_key_hint, mut items)
 	unsafe { buf.free() }
 	res or {
 		destroy_entries(mut items)
@@ -135,13 +135,65 @@ pub fn (s FileSource) read_all() !RawEntries {
 	}
 }
 
-fn parse_file_content(content string, path string, max_entries int, init_cap int, mut items []Entry) ! {
+// TextSource parses an in-memory flat/sectioned INI key-value document using the exact same
+// grammar and bounds checks as FileSource, without touching the filesystem.
+pub struct TextSource {
+pub:
+	source_name string
+	content     string
+	max_bytes   int
+	max_entries int
+}
+
+// name returns the declared in-memory text source name.
+pub fn (s TextSource) name() string {
+	return s.source_name
+}
+
+// kind returns SourceKind.memory.
+pub fn (s TextSource) kind() SourceKind {
+	return .memory
+}
+
+// read_all strictly parses s.content within max_bytes and max_entries.
+pub fn (s TextSource) read_all() !RawEntries {
+	if s.source_name == '' || has_control_bytes(s.source_name) {
+		return errors.new_literal(err_invalid_input, .invalid_input, 'invalid text source name')
+	}
+	max_text_bytes := u64(max_int) - config_array_header_overhead - u64(1)
+	if s.max_bytes <= 0 || u64(s.max_bytes) > max_text_bytes || s.max_entries <= 0 {
+		return errors.new_literal(err_invalid_schema, .invalid_input, 'text source limits must be valid positive bounds')
+	}
+	if s.content.len > s.max_bytes {
+		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'config text exceeds max_bytes')
+	}
+	if has_nul_byte(s.content) {
+		return errors.new_literal(err_parse_failed, .invalid_input, 'embedded NUL byte in config text')
+	}
+	max_possible := (s.content.len + 1) / 4
+	max_alloc := max_entry_slice_cap()
+	eff_entries := if s.max_entries < max_alloc { s.max_entries } else { max_alloc }
+	bounded_cap := if eff_entries < max_possible { eff_entries } else { max_possible }
+	init_cap := if bounded_cap < 64 { bounded_cap } else { 64 }
+	init_key_hint := if bounded_cap < 65536 { bounded_cap } else { 65536 }
+	mut items := []Entry{cap: init_cap}
+	parse_file_content(s.content, s.source_name, .memory, s.max_entries, init_key_hint, mut
+		items) or {
+		destroy_entries(mut items)
+		return err
+	}
+	return RawEntries{
+		items: items
+	}
+}
+
+fn parse_file_content(content string, origin string, kind SourceKind, max_entries int, init_cap int, mut items []Entry) ! {
 	mut key_idx := new_key_index(init_cap)!
 	defer {
 		key_idx.destroy()
 	}
 	mut section := ''
-	parse_file_lines(content, path, max_entries, mut items, mut key_idx, &section) or {
+	parse_file_lines(content, origin, kind, max_entries, mut items, mut key_idx, &section) or {
 		if section != '' {
 			unsafe { section.free() }
 		}
@@ -152,7 +204,7 @@ fn parse_file_content(content string, path string, max_entries int, init_cap int
 	}
 }
 
-fn parse_file_lines(content string, path string, max_entries int, mut items []Entry, mut key_idx KeyIndex, section_ptr &string) ! {
+fn parse_file_lines(content string, origin string, kind SourceKind, max_entries int, mut items []Entry, mut key_idx KeyIndex, section_ptr &string) ! {
 	mut sec_ref := unsafe { section_ptr }
 	mut pos := 0
 	for pos < content.len {
@@ -255,8 +307,8 @@ fn parse_file_lines(content string, path string, max_entries int, mut items []En
 		append_entry_bounded(mut items, Entry{
 			k:   key_owned
 			val: val_owned
-			org: own_str(path)
-			knd: .file
+			org: own_str(origin)
+			knd: kind
 		}, max_entries)!
 		key_idx.put_new_hash(h, new_idx)!
 		pos = next_pos

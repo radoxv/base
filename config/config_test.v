@@ -2444,3 +2444,222 @@ fn test_diff_snapshots_and_format_embedded_nul_binary_safe() {
 	assert !raw_arena.contains('secret1')
 	assert !raw_arena.contains('secret2')
 }
+
+fn test_text_source_and_u64_fields() {
+	ini := '# in-memory INI\n[memory]\nram_cap_bytes = 18446744073709551615\nmin_cap = 0\n[app]\nname = "infer"\nenabled = true\n'
+	u64_schema := Schema{
+		fields:         [
+			u64_range_field('memory.ram_cap_bytes', u64(1024), max_u64, true),
+			u64_field('memory.min_cap', true),
+			string_field('app.name', true, true),
+			bool_field('app.enabled', true),
+		]
+		allow_unknown:  false
+		max_violations: 8
+	}
+	u64_sources := [
+		SourceSpec(TextSource{
+			source_name: 'inline-ini'
+			content:     ini
+			max_bytes:   4096
+			max_entries: 16
+		}),
+	]
+	mut u64_snap := load_snapshot(u64_sources, u64_schema, LoadOptions{
+		max_entries: 16
+	})!
+	assert u64_snap.get_u64('memory.ram_cap_bytes')! == max_u64
+	assert u64_snap.find_u64('memory.min_cap') or { u64(1) } == u64(0)
+	assert u64_snap.get_string('app.name')! == 'infer'
+	if enabled := u64_snap.get_bool('app.enabled') {
+		assert enabled
+	} else {
+		errors.destroy_error(err)
+		assert false
+	}
+	assert u64_snap.origin_of('memory.ram_cap_bytes') or { '' } == 'inline-ini'
+	assert u64_snap.source_kind_of('memory.ram_cap_bytes') or { SourceKind.file } == .memory
+	if _ := u64_snap.get_int('memory.ram_cap_bytes') {
+		assert false
+	} else {
+		assert err.code() == err_type_mismatch
+		errors.destroy_error(err)
+	}
+	u64_fmt := u64_snap.format_redacted('[MASKED]')!
+	assert u64_fmt.contains('memory.ram_cap_bytes=18446744073709551615')
+	if u64_fmt.len > 0 {
+		unsafe { u64_fmt.free() }
+	}
+
+	mut u64_cloned := u64_snap.clone()
+	assert u64_snap.equals_values(u64_cloned)
+	u64_cloned.destroy()
+
+	// Diff u64 changes.
+	ini2 := '[memory]\nram_cap_bytes = 2147483648\nmin_cap = 0\n[app]\nname = "infer"\nenabled = true\n'
+	u64_sources2 := [
+		SourceSpec(TextSource{
+			source_name: 'inline-ini-2'
+			content:     ini2
+			max_bytes:   4096
+			max_entries: 16
+		}),
+	]
+	mut u64_snap2 := load_snapshot(u64_sources2, u64_schema, LoadOptions{
+		max_entries: 16
+	})!
+	mut u64_diff := diff_snapshots(&u64_snap, &u64_snap2, DiffOptions{
+		redaction_replacement: '[MASKED]'
+		max_changes:           8
+	})!
+	assert u64_diff.len() == 1
+	if ev := u64_diff.find('memory.ram_cap_bytes') {
+		assert ev.kind == .changed
+		assert ev.old_type == .u64_val
+		assert ev.new_type == .u64_val
+		assert ev.old_value == '18446744073709551615'
+		assert ev.new_value == '2147483648'
+	} else {
+		assert false
+	}
+	u64_diff.destroy()
+	u64_snap2.destroy()
+
+	// Watcher deep-clones and releases TextSource cleanly under -gc none.
+	mut u64_watcher := open_watcher(u64_sources, u64_schema, LoadOptions{
+		max_entries: 16
+	})!
+	mut u64_ws := u64_watcher.snapshot()!
+	assert u64_ws.get_u64('memory.ram_cap_bytes')! == max_u64
+	u64_ws.destroy()
+	u64_watcher.close()
+	u64_watcher.destroy()
+	u64_snap.destroy()
+	unsafe {
+		u64_schema.fields.free()
+		u64_sources.free()
+		u64_sources2.free()
+	}
+}
+
+fn test_text_source_and_u64_fail_closed() {
+	// Empty source_name fails closed.
+	bad_name := TextSource{
+		source_name: ''
+		content:     'a = 1'
+		max_bytes:   64
+		max_entries: 4
+	}
+	if mut r := bad_name.read_all() {
+		r.destroy()
+		assert false
+	} else {
+		assert err.code() == err_invalid_input
+		errors.destroy_error(err)
+	}
+
+	// Exceeding max_bytes fails closed.
+	too_big := TextSource{
+		source_name: 'inline'
+		content:     'a = 123456789'
+		max_bytes:   4
+		max_entries: 4
+	}
+	if mut r := too_big.read_all() {
+		r.destroy()
+		assert false
+	} else {
+		assert err.code() == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// Inverted u64 bounds fail closed in Schema.validate().
+	bad_schema := Schema{
+		fields:         [
+			u64_range_field('cap', u64(100), u64(50), true),
+		]
+		allow_unknown:  false
+		max_violations: 4
+	}
+	defer {
+		unsafe { bad_schema.fields.free() }
+	}
+	if _ := bad_schema.validate() {
+		assert false
+	} else {
+		assert err.code() == err_invalid_schema
+		errors.destroy_error(err)
+	}
+
+	// Negative and overflowing u64 inputs fail closed with err_type_mismatch.
+	ok_schema := Schema{
+		fields:         [
+			u64_range_field('cap', u64(10), max_u64, true),
+		]
+		allow_unknown:  false
+		max_violations: 4
+	}
+	defer {
+		unsafe { ok_schema.fields.free() }
+	}
+	neg_src := [
+		SourceSpec(TextSource{
+			source_name: 'neg'
+			content:     'cap = -1'
+			max_bytes:   64
+			max_entries: 4
+		}),
+	]
+	defer {
+		unsafe { neg_src.free() }
+	}
+	if mut s := load_snapshot(neg_src, ok_schema, LoadOptions{
+		max_entries: 4
+	}) {
+		s.destroy()
+		assert false
+	} else {
+		assert err.code() == err_type_mismatch
+		errors.destroy_error(err)
+	}
+	ovf_src := [
+		SourceSpec(TextSource{
+			source_name: 'ovf'
+			content:     'cap = 18446744073709551616'
+			max_bytes:   64
+			max_entries: 4
+		}),
+	]
+	defer {
+		unsafe { ovf_src.free() }
+	}
+	if mut s := load_snapshot(ovf_src, ok_schema, LoadOptions{
+		max_entries: 4
+	}) {
+		s.destroy()
+		assert false
+	} else {
+		assert err.code() == err_type_mismatch
+		errors.destroy_error(err)
+	}
+	low_src := [
+		SourceSpec(TextSource{
+			source_name: 'low'
+			content:     'cap = 9'
+			max_bytes:   64
+			max_entries: 4
+		}),
+	]
+	defer {
+		unsafe { low_src.free() }
+	}
+	if mut s := load_snapshot(low_src, ok_schema, LoadOptions{
+		max_entries: 4
+	}) {
+		s.destroy()
+		assert false
+	} else {
+		assert err.code() == err_validation_failed
+		errors.destroy_error(err)
+	}
+}
