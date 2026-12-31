@@ -113,7 +113,13 @@ pub fn validate_entries(entries []EntryView, schema Schema) !validate.Report {
 		schema_idx.destroy()
 	}
 	mut rep := validate.new_report(schema.max_violations)!
-	validate_entries_into(entries, schema, schema_idx, mut rep) or {
+	mut seen := []bool{len: schema.fields.len}
+	defer {
+		if seen.cap > 0 {
+			unsafe { seen.free() }
+		}
+	}
+	validate_entries_into(entries, schema, schema_idx, mut seen, mut rep) or {
 		if err.code() == validate.err_report_full {
 			unsafe { err.free() }
 			return rep
@@ -124,13 +130,7 @@ pub fn validate_entries(entries []EntryView, schema Schema) !validate.Report {
 	return rep
 }
 
-fn validate_entries_into(entries []EntryView, schema Schema, schema_idx KeyIndex, mut rep validate.Report) ! {
-	mut seen := []bool{len: schema.fields.len}
-	defer {
-		if seen.cap > 0 {
-			unsafe { seen.free() }
-		}
-	}
+fn validate_entries_into(entries []EntryView, schema Schema, schema_idx KeyIndex, mut seen []bool, mut rep validate.Report) ! {
 	for i in 0 .. entries.len {
 		e := entries[i]
 		f_idx := schema_idx.find_field(schema.fields, e.key)

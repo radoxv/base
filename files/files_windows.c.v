@@ -12,9 +12,8 @@ fn sys_open_regular_readonly(path string, limits ReadLimits) !RegularFile {
 	return errors.new_literal(err_unsupported_os, .unsupported, 'base.files POSIX implementation is unavailable on Windows')
 }
 
-fn sys_read_exact_into(rf &RegularFile, mut dst []u8) !int {
+fn sys_read_exact(rf &RegularFile) ![]u8 {
 	_ = rf
-	_ = dst
 	return errors.new_literal(err_unsupported_os, .unsupported, 'base.files POSIX implementation is unavailable on Windows')
 }
 
