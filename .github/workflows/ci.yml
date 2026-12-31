@@ -21,5 +21,7 @@ jobs:
       run_lsan: true
       run_tsan: true
       run_vlint: true
+      vlint_version: '0.5.4'
+      vlint_sha256: '78d797ff0ac95bdd92301c141ac3b0fab6da3102a29d961db6ed0036ccf9bd96'
       run_bridge_provenance: true
       run_windows: true
