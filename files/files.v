@@ -120,7 +120,15 @@ pub fn (rf &RegularFile) read_exact_into(mut dst []u8) !int {
 	if u64(dst.len) < rf.size_bytes {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'destination buffer smaller than pinned file size')
 	}
-	return sys_read_exact_into(rf, mut dst)
+	// Publish only after the EOF probe and final metadata check both succeed.
+	buf := sys_read_exact(rf)!
+	defer {
+		unsafe { buf.free() }
+	}
+	if buf.len > 0 {
+		unsafe { vmemcpy(dst.data, buf.data, buf.len) }
+	}
+	return buf.len
 }
 
 // close releases the underlying file descriptor idempotently.
@@ -222,18 +230,7 @@ pub fn read_regular(path string, limits ReadLimits) ![]u8 {
 	defer {
 		rf.close()
 	}
-	size := int(rf.size())
-	if size == 0 {
-		mut probe := []u8{}
-		_ = rf.read_exact_into(mut probe)!
-		return probe
-	}
-	mut buf := []u8{len: size}
-	_ = rf.read_exact_into(mut buf) or {
-		unsafe { buf.free() }
-		return err
-	}
-	return buf
+	return sys_read_exact(&rf)
 }
 
 // read_regular_into opens path as a validated regular file and copies its exact

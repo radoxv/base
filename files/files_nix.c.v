@@ -298,7 +298,7 @@ fn check_pinned_stat(rf &RegularFile) ! {
 	}
 }
 
-fn sys_read_exact_into(rf &RegularFile, mut dst []u8) !int {
+fn sys_read_exact(rf &RegularFile) ![]u8 {
 	check_pinned_stat(rf)!
 	if C.lseek(rf.fd, i64(0), i32(C.SEEK_SET)) != 0 {
 		return errors.new_literal(err_io_failed, .unavailable, 'lseek failed on regular file')
@@ -306,21 +306,21 @@ fn sys_read_exact_into(rf &RegularFile, mut dst []u8) !int {
 	if rf.size_bytes == 0 {
 		probe_eof_retry(rf.fd)!
 		check_pinned_stat(rf)!
-		return 0
+		return []u8{}
 	}
 	n := int(rf.size_bytes)
-	// Stage into tmp so dst remains untouched if read, EOF probe, or final fstat fails.
-	mut tmp := []u8{len: n}
+	buf := []u8{len: n}
+	mut ok := false
 	defer {
-		unsafe { tmp.free() }
+		if !ok {
+			unsafe { buf.free() }
+		}
 	}
-	read_exact_retry(rf.fd, tmp.data, n)!
+	read_exact_retry(rf.fd, buf.data, n)!
 	probe_eof_retry(rf.fd)!
 	check_pinned_stat(rf)!
-	unsafe {
-		vmemcpy(dst.data, tmp.data, n)
-	}
-	return n
+	ok = true
+	return buf
 }
 
 fn format_u64_ascii(v u64, mut out [24]u8) int {
