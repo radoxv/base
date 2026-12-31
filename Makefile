@@ -101,9 +101,15 @@ ext-probe: vmod-shim
 	printf 'module main\nimport base\nimport base.types\nimport base.errors\nimport base.validate\nimport base.resources\nimport base.context as bctx\nimport base.clock\nimport base.config\nimport base.realtime\nfn main() {\n\t_ = base.version\n\t_ = types.err_invalid_input\n\t_ = errors.Code.invalid_input\n\t_ = validate.err_validation_failed\n\t_ = resources.err_limit_exceeded\n\tbg := bctx.background()\n\t_ = bg.is_done()\n\t_ = clock.new_monotonic_clock()\n\t_ = config.err_missing_key\n\t_ = realtime.err_deadline_missed\n}\n' > "$$tmp/ext_probe.v"; \
 	VMODULES='$(VMOD_ROOT)' '$(V)' -W -check "$$tmp/ext_probe.v"; \
 	VMODULES='$(VMOD_ROOT)' '$(V)' -W -gc none -check "$$tmp/ext_probe.v"; \
-	cp tools/probes/files_only.v tools/probes/files_with_os.v "$$tmp/"; \
+	for probe in files_only files_with_os; do \
+		cp "tools/probes/$$probe.v" "$$tmp/"; \
+		awk '/^import base.files$$/ { print; print "import time"; next } \
+			/^fn main\(\) \{$$/ { print; print "\t_ = time.now()"; next } \
+			{ print }' "tools/probes/$$probe.v" > "$$tmp/$${probe}_and_time.v"; \
+	done; \
 	export VMODULES='$(VMOD_ROOT)'; \
-	for probe in files_only.v files_with_os.v; do \
+	cd "$$tmp"; \
+	for probe in files_only.v files_with_os.v files_only_and_time.v files_with_os_and_time.v; do \
 		echo "[ext-probe] $$probe (default GC)"; \
 		'$(V)' -W run "$$tmp/$$probe"; \
 		echo "[ext-probe] $$probe (-gc none)"; \

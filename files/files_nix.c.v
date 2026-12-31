@@ -12,9 +12,11 @@ import sync.stdatomic
 #include <unistd.h>
 
 // Name the native POSIX declarations separately in V so they do not depend
-// on or collide with vlib/os's C.stat and C.fstat.
+// on or collide with declarations in vlib/os and vlib/time.
 #define base_files_stat stat
 #define base_files_fstat fstat
+#define base_files_timespec timespec
+#define base_files_clock_gettime clock_gettime
 
 struct C.base_files_stat {
 	st_mode  u32
@@ -26,6 +28,11 @@ struct C.base_files_stat {
 	st_ctime i64
 }
 
+struct C.base_files_timespec {
+	tv_sec  i64
+	tv_nsec i64
+}
+
 fn C.lseek(i32, i64, i32) i64
 fn C.fsync(i32) i32
 fn C.base_files_fstat(i32, &C.base_files_stat) i32
@@ -34,7 +41,7 @@ fn C.link(&char, &char) i32
 fn C.unlink(&char) i32
 fn C.flock(i32, i32) i32
 fn C.getpid() i32
-fn C.clock_gettime(i32, &C.timespec) i32
+fn C.base_files_clock_gettime(i32, &C.base_files_timespec) i32
 fn C.S_ISREG(u32) i32
 
 // Cap individual POSIX read/write syscalls at 1 GiB so count stays well below
@@ -54,14 +61,14 @@ fn next_temp_seq() u64 {
 }
 
 fn temp_entropy_stamp() u64 {
-	ts := unsafe { &C.timespec(vcalloc(int(sizeof(C.timespec)))) }
+	ts := unsafe { &C.base_files_timespec(vcalloc(int(sizeof(C.base_files_timespec)))) }
 	if ts == unsafe { nil } {
 		return 0
 	}
 	defer {
 		unsafe { free(ts) }
 	}
-	if C.clock_gettime(i32(C.CLOCK_REALTIME), ts) != 0 {
+	if C.base_files_clock_gettime(i32(C.CLOCK_REALTIME), ts) != 0 {
 		return 0
 	}
 	sec := u64(ts.tv_sec)
