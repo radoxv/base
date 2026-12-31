@@ -12,7 +12,10 @@ reads = []
 indirect = "none"
 
 [bind]
-code = ["config/config.v", "config/parser.v", "config/snapshot.v", "config/diff.v", "config/watcher.v", "config/sources.v"]
+code = [
+  "config/config.v", "config/parser.v", "config/snapshot.v", "config/diff.v", "config/watcher.v",
+  "config/sources.v",
+]
 
 [cases.text-source-parses-sectioned-ini-and-u64]
 at = ["unit"]
