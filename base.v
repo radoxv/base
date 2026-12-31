@@ -4,4 +4,4 @@
 module base
 
 // version is the current library release version matching v.mod.
-pub const version = '0.4.0'
+pub const version = '0.4.1'
