@@ -11,9 +11,24 @@ import sync.stdatomic
 #include <time.h>
 #include <unistd.h>
 
+// Name the native POSIX declarations separately in V so they do not depend
+// on or collide with vlib/os's C.stat and C.fstat.
+#define base_files_stat stat
+#define base_files_fstat fstat
+
+struct C.base_files_stat {
+	st_mode  u32
+	st_nlink u64
+	st_size  i64
+	st_dev   u64
+	st_ino   u64
+	st_mtime i64
+	st_ctime i64
+}
+
 fn C.lseek(i32, i64, i32) i64
 fn C.fsync(i32) i32
-fn C.fstat(i32, &C.stat) i32
+fn C.base_files_fstat(i32, &C.base_files_stat) i32
 fn C.fchmod(i32, u32) i32
 fn C.link(&char, &char) i32
 fn C.unlink(&char) i32
@@ -128,9 +143,9 @@ fn open_c_retry(c_path &char, flags i32, mode i32) i32 {
 	return -1
 }
 
-fn fstat_retry(fd i32, st &C.stat) i32 {
+fn fstat_retry(fd i32, st &C.base_files_stat) i32 {
 	for {
-		rc := C.fstat(fd, st)
+		rc := C.base_files_fstat(fd, st)
 		if rc == 0 || C.errno != C.EINTR {
 			return rc
 		}
@@ -241,7 +256,7 @@ fn sys_open_regular_readonly(path string, limits ReadLimits) !RegularFile {
 			C.close(fd)
 		}
 	}
-	st := unsafe { &C.stat(vcalloc(int(sizeof(C.stat)))) }
+	st := unsafe { &C.base_files_stat(vcalloc(int(sizeof(C.base_files_stat)))) }
 	if st == unsafe { nil } {
 		return errors.new_literal(err_io_failed, .unavailable, 'failed to allocate stat buffer')
 	}
@@ -281,7 +296,7 @@ fn sys_open_regular_readonly(path string, limits ReadLimits) !RegularFile {
 }
 
 fn check_pinned_stat(rf &RegularFile) ! {
-	st := unsafe { &C.stat(vcalloc(int(sizeof(C.stat)))) }
+	st := unsafe { &C.base_files_stat(vcalloc(int(sizeof(C.base_files_stat)))) }
 	if st == unsafe { nil } {
 		return errors.new_literal(err_io_failed, .unavailable, 'failed to allocate stat buffer')
 	}
@@ -530,7 +545,7 @@ fn sys_acquire_exclusive_lock(path string) !FileLock {
 			C.close(fd)
 		}
 	}
-	st := unsafe { &C.stat(vcalloc(int(sizeof(C.stat)))) }
+	st := unsafe { &C.base_files_stat(vcalloc(int(sizeof(C.base_files_stat)))) }
 	if st == unsafe { nil } {
 		return errors.new_literal(err_io_failed, .unavailable, 'failed to allocate stat buffer')
 	}

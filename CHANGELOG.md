@@ -4,6 +4,7 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- **`base.files`:** fix POSIX standalone builds that import `base.files` without `os`.
 - Add a fail-closed Linux CI gate requiring 70% line coverage in each executable library source file.
 
 ## 0.4.1

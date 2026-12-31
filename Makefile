@@ -91,7 +91,7 @@ tsan: vmod-shim
 		TSAN_OPTIONS=halt_on_error=1 setarch "$$(uname -m)" -R "$$out"; \
 	done
 
-# Verify external VMODULES consumer can import base and all 8 submodules cleanly.
+# Verify external VMODULES imports, including base.files in standalone binaries.
 # Stop ancestor lookup so the probe can only find base through the module shim.
 ext-probe: vmod-shim
 	@tmp='$(CURDIR)/.build/ext-probe.'$$$$; \
@@ -100,7 +100,15 @@ ext-probe: vmod-shim
 	touch "$$tmp/.v.mod.stop"; \
 	printf 'module main\nimport base\nimport base.types\nimport base.errors\nimport base.validate\nimport base.resources\nimport base.context as bctx\nimport base.clock\nimport base.config\nimport base.realtime\nfn main() {\n\t_ = base.version\n\t_ = types.err_invalid_input\n\t_ = errors.Code.invalid_input\n\t_ = validate.err_validation_failed\n\t_ = resources.err_limit_exceeded\n\tbg := bctx.background()\n\t_ = bg.is_done()\n\t_ = clock.new_monotonic_clock()\n\t_ = config.err_missing_key\n\t_ = realtime.err_deadline_missed\n}\n' > "$$tmp/ext_probe.v"; \
 	VMODULES='$(VMOD_ROOT)' '$(V)' -W -check "$$tmp/ext_probe.v"; \
-	VMODULES='$(VMOD_ROOT)' '$(V)' -W -gc none -check "$$tmp/ext_probe.v"
+	VMODULES='$(VMOD_ROOT)' '$(V)' -W -gc none -check "$$tmp/ext_probe.v"; \
+	cp tools/probes/files_only.v tools/probes/files_with_os.v "$$tmp/"; \
+	export VMODULES='$(VMOD_ROOT)'; \
+	for probe in files_only.v files_with_os.v; do \
+		echo "[ext-probe] $$probe (default GC)"; \
+		'$(V)' -W run "$$tmp/$$probe"; \
+		echo "[ext-probe] $$probe (-gc none)"; \
+		'$(V)' -W -gc none run "$$tmp/$$probe"; \
+	done
 
 lint:
 	@test -n '$(VLINT)' || { echo 'vlint not found in PATH' >&2; exit 2; }
